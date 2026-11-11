@@ -50,6 +50,10 @@ uniform float scanlineBeam;
 uniform float glow;
 uniform float glowRadius;
 uniform float saturation;
+uniform float horizontalPosition;
+uniform float verticalPosition;
+uniform float horizontalSize;
+uniform float verticalSize;
 uniform float topCurvature;
 uniform float bottomCurvature;
 uniform float leftCurvature;
@@ -230,13 +234,21 @@ void main(void)
     // The framebuffer texture uses Y=1 at the top.
     vec2 screenUV = vec2(texcoord0.x, 1.0 - texcoord0.y);
 
+    // Move and scale the complete CRT image, including its aperture.
+    // Positive X moves right; positive Y moves down.
+    // Size 1.0 and position 0.0 are exact identity transforms.
+    vec2 geometryUV =
+        (screenUV - vec2(0.5) -
+         vec2(horizontalPosition, verticalPosition)) /
+        vec2(horizontalSize, verticalSize) + vec2(0.5);
+
     // The aperture is defined in output coordinates, independently of the warp.
-    if (outsideCorner(screenUV)) {
+    if (outsideCorner(geometryUV)) {
         fragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
 
-    vec2 uv = screenUV;
+    vec2 uv = geometryUV;
     vec2 p = uv * 2.0 - 1.0;
 
     // Define the four curved boundaries in output coordinates.
@@ -373,6 +385,10 @@ CrtEffect::CrtEffect()
         m_locGlow             = m_shader->uniformLocation("glow");
         m_locGlowRadius       = m_shader->uniformLocation("glowRadius");
         m_locSaturation       = m_shader->uniformLocation("saturation");
+        m_locHorizontalPosition = m_shader->uniformLocation("horizontalPosition");
+        m_locVerticalPosition = m_shader->uniformLocation("verticalPosition");
+        m_locHorizontalSize = m_shader->uniformLocation("horizontalSize");
+        m_locVerticalSize = m_shader->uniformLocation("verticalSize");
         m_locTopCurvature     = m_shader->uniformLocation("topCurvature");
         m_locBottomCurvature  = m_shader->uniformLocation("bottomCurvature");
         m_locLeftCurvature    = m_shader->uniformLocation("leftCurvature");
@@ -517,6 +533,10 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     m_shader->setUniform(m_locGlow, static_cast<float>(C::glow()));
     m_shader->setUniform(m_locGlowRadius, static_cast<float>(C::glowRadius()));
     m_shader->setUniform(m_locSaturation, static_cast<float>(C::saturation()));
+    m_shader->setUniform(m_locHorizontalPosition, static_cast<float>(C::horizontalPosition()));
+    m_shader->setUniform(m_locVerticalPosition, static_cast<float>(C::verticalPosition()));
+    m_shader->setUniform(m_locHorizontalSize, static_cast<float>(C::horizontalSize()));
+    m_shader->setUniform(m_locVerticalSize, static_cast<float>(C::verticalSize()));
     m_shader->setUniform(m_locTopCurvature, static_cast<float>(C::topCurvature()));
     m_shader->setUniform(m_locBottomCurvature, static_cast<float>(C::bottomCurvature()));
     m_shader->setUniform(m_locLeftCurvature, static_cast<float>(C::leftCurvature()));

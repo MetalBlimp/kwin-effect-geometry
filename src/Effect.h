@@ -61,6 +61,10 @@ private:
     int m_locGlow = -1;
     int m_locGlowRadius = -1;
     int m_locSaturation = -1;
+    int m_locHorizontalPosition = -1;
+    int m_locVerticalPosition = -1;
+    int m_locHorizontalSize = -1;
+    int m_locVerticalSize = -1;
     int m_locTopCurvature = -1;
     int m_locBottomCurvature = -1;
     int m_locLeftCurvature = -1;

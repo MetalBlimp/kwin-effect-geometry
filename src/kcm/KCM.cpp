@@ -78,6 +78,17 @@ KCM::KCM(QObject *parent, const KPluginMetaData &args)
     form->addRow(i18n("Glow radius:"), dbl(QStringLiteral("kcfg_GlowRadius"), 0.5, 3.0, 0.1));
 
     form->addRow(hsep());
+    form->addRow(new QLabel(i18n("Image placement")));
+    form->addRow(i18n("Horizontal position:"),
+                 dbl(QStringLiteral("kcfg_HorizontalPosition"), -0.5, 0.5, 0.005));
+    form->addRow(i18n("Vertical position:"),
+                 dbl(QStringLiteral("kcfg_VerticalPosition"), -0.5, 0.5, 0.005));
+    form->addRow(i18n("Horizontal size:"),
+                 dbl(QStringLiteral("kcfg_HorizontalSize"), 0.5, 1.5, 0.005));
+    form->addRow(i18n("Vertical size:"),
+                 dbl(QStringLiteral("kcfg_VerticalSize"), 0.5, 1.5, 0.005));
+
+    form->addRow(hsep());
     form->addRow(new QLabel(i18n("Edge curvature")));
     auto *linkEdges = new QCheckBox(i18n("Link all edges"));
     linkEdges->setObjectName(QStringLiteral("kcfg_LinkEdges"));

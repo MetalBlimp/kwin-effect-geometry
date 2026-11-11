@@ -2,6 +2,10 @@
 #pragma once
 
 #include "effect/effect.h"
+#include "geometry/HarmonicLUT.h"
+#include <QFutureWatcher>
+#include <array>
+#include <optional>
 
 #include <map>
 #include <memory>
@@ -39,8 +43,16 @@ private:
     };
 
     void slotScreenRemoved(LogicalOutput *screen);
+    void requestNativeGeometry();
+    void startNativeGeometry();
 
     std::map<LogicalOutput *, OutputState> m_states;
+    QFutureWatcher<CrtGeometry::LUT> m_nativeWatcher;
+    std::array<double, 8> m_nativeSettings{};
+    std::array<double, 8> m_workerSettings{};
+    bool m_nativeHasSettings = false;
+    std::optional<CrtGeometry::LUT> m_pendingNativeLut;
+
     std::unique_ptr<GLTexture> m_harmonicLut;
     bool m_harmonicLutAttempted = false;
     std::unique_ptr<GLShader> m_shader;

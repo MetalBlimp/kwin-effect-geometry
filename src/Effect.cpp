@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Effect.h"
+#include "geometry/HarmonicSDF.h"
 #include "Config.h"
 
 #include "core/rendertarget.h"
@@ -11,6 +12,7 @@
 #include "opengl/gltexture.h"
 #include "opengl/glvertexbuffer.h"
 
+#include <QtConcurrent>
 #include <QMatrix4x4>
 #include <QVector2D>
 #include <span>
@@ -531,10 +533,39 @@ CrtEffect::CrtEffect()
     }
 
     connect(effects, &EffectsHandler::screenRemoved, this, &CrtEffect::slotScreenRemoved);
+
+    connect(&m_nativeWatcher,
+            &QFutureWatcher<CrtGeometry::LUT>::finished,
+            this,
+            [this]() {
+        if (m_workerSettings == m_nativeSettings) {
+            auto lut = m_nativeWatcher.result();
+
+            if (!lut.rgba.empty()) {
+                qInfo() << "CRT native harmonic LUT ready:"
+                        << lut.width << "x" << lut.height;
+                m_pendingNativeLut = std::move(lut);
+                effects->addRepaintFull();
+            } else {
+                qWarning() << "CRT native harmonic generation failed";
+            }
+        } else {
+            qInfo() << "CRT discarded obsolete harmonic LUT";
+        }
+
+        if (m_workerSettings != m_nativeSettings)
+            startNativeGeometry();
+    });
+
+    requestNativeGeometry();
 }
 
 CrtEffect::~CrtEffect()
 {
+    // Ensure the CPU worker has finished before destroying its watcher.
+    // The worker never accesses this effect or OpenGL directly.
+    m_nativeWatcher.waitForFinished();
+
     if (effects) {
         effects->makeOpenGLContextCurrent();
     }
@@ -552,10 +583,71 @@ bool CrtEffect::isActive() const
     return m_valid;
 }
 
+
+void CrtEffect::requestNativeGeometry()
+{
+    if (qEnvironmentVariableIntValue("CRT_HARMONIC_NATIVE") != 1)
+        return;
+
+    using C = CrtTrinitron::Config;
+
+    const std::array<double, 8> settings{
+        C::topLeftRadius(),
+        C::topRightRadius(),
+        C::bottomLeftRadius(),
+        C::bottomRightRadius(),
+        C::topCurvature(),
+        C::bottomCurvature(),
+        C::leftCurvature(),
+        C::rightCurvature()
+    };
+
+    if (m_nativeHasSettings && settings == m_nativeSettings)
+        return;
+
+    m_nativeSettings = settings;
+    m_nativeHasSettings = true;
+    m_pendingNativeLut.reset();
+
+    if (!m_nativeWatcher.isRunning())
+        startNativeGeometry();
+}
+
+void CrtEffect::startNativeGeometry()
+{
+    m_workerSettings = m_nativeSettings;
+    const auto values = m_workerSettings;
+
+    qInfo() << "CRT native harmonic generation started";
+
+    m_nativeWatcher.setFuture(QtConcurrent::run([values]() {
+        CrtGeometry::Settings settings;
+
+        settings.topLeft = values[0];
+        settings.topRight = values[1];
+        settings.bottomLeft = values[2];
+        settings.bottomRight = values[3];
+        settings.top = values[4];
+        settings.bottom = values[5];
+        settings.left = values[6];
+        settings.right = values[7];
+
+        auto grid = CrtGeometry::solve(settings);
+        auto lut = CrtGeometry::generateLUT(grid);
+
+        if (!CrtGeometry::extrapolateCoordinates(lut))
+            return CrtGeometry::LUT{};
+
+        CrtGeometry::addSignedDistance(grid, lut);
+        return lut;
+    }));
+}
+
 void CrtEffect::reconfigure(ReconfigureFlags)
 {
     CrtTrinitron::Config::self()->config()->reparseConfiguration();
     CrtTrinitron::Config::self()->load();
+    requestNativeGeometry();
     effects->addRepaintFull();
 }
 
@@ -658,6 +750,65 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
                 }
             }
         }
+    }
+
+    // Upload a completed native LUT on the rendering thread.
+    // Keep the previous texture unless the replacement succeeds.
+    if (qEnvironmentVariableIntValue("CRT_HARMONIC_NATIVE") == 1 &&
+        m_pendingNativeLut) {
+
+        auto &lut = *m_pendingNativeLut;
+
+        const auto expected =
+            static_cast<std::size_t>(lut.width) * lut.height * 4;
+
+        if (lut.width != 480 || lut.height != 270 ||
+            lut.rgba.size() != expected) {
+
+            qWarning() << "CRT native harmonic LUT: invalid dimensions";
+        } else {
+            auto replacement = GLTexture::allocate(
+                GL_RGBA32F, QSize(lut.width, lut.height));
+
+            if (!replacement) {
+                qWarning() << "CRT native harmonic LUT: allocation failed";
+            } else {
+                GLint previousActive = GL_TEXTURE0;
+                glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActive);
+
+                glActiveTexture(GL_TEXTURE1);
+
+                GLint previousBinding = 0;
+                glGetIntegerv(GL_TEXTURE_BINDING_2D,
+                              &previousBinding);
+
+                replacement->bind();
+                replacement->setFilter(GL_LINEAR);
+                replacement->setWrapMode(GL_CLAMP_TO_EDGE);
+
+                glTexSubImage2D(
+                    GL_TEXTURE_2D, 0,
+                    0, 0, lut.width, lut.height,
+                    GL_RGBA, GL_FLOAT, lut.rgba.data());
+
+                const GLenum error = glGetError();
+
+                glBindTexture(GL_TEXTURE_2D, previousBinding);
+                glActiveTexture(previousActive);
+
+                if (error != GL_NO_ERROR) {
+                    qWarning() << "CRT native harmonic LUT: upload failed"
+                               << Qt::hex << error;
+                } else {
+                    m_harmonicLut = std::move(replacement);
+
+                    qInfo() << "CRT native harmonic LUT uploaded:"
+                            << lut.width << "x" << lut.height;
+                }
+            }
+        }
+
+        m_pendingNativeLut.reset();
     }
 
     if (!st.texture || st.texture->size() != nativeSize

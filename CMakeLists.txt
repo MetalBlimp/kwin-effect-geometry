@@ -6,7 +6,7 @@ find_package(ECM 5.100 REQUIRED NO_MODULE)
 set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH} ${ECM_KDE_MODULE_DIR})
 
 set(QT_MAJOR_VERSION 6)
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Quick DBus CorePrivate)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Quick DBus CorePrivate Concurrent)
 
 include(KDEInstallDirs)
 include(KDECMakeSettings)

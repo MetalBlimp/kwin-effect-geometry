@@ -54,6 +54,7 @@ env \
             echo "=== Support information ==="
             qdbus org.kde.KWin /Effects org.kde.kwin.Effects.supportInformation kwin_effect_crt
         } > "$OUT" 2>&1
+        sleep "${CRT_NESTED_HOLD_SECONDS:-0}"
     '
 
 echo "Diagnostic results: $OUT"

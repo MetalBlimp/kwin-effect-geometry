@@ -14,6 +14,8 @@
 #include <QMatrix4x4>
 #include <QVector2D>
 #include <span>
+#include <QFile>
+#include <QDebug>
 #include <epoxy/gl.h>
 
 namespace KWin
@@ -35,6 +37,9 @@ void main()
 static const QByteArray s_fragSource = QByteArrayLiteral(R"(
 #version 140
 uniform sampler2D sampler;
+uniform sampler2D harmonicLut;
+uniform int useHarmonicLut;
+uniform int useHarmonicSdf;
 uniform int passthrough;
 uniform vec2  resolution;
 uniform float brightness;
@@ -141,46 +146,42 @@ float scanlineWeight(vec2 px, float period, float beam, float strength)
     float wn    = min(w / avg, 2.5);
     return mix(1.0, wn, strength);
 }
-bool outsideCorner(vec2 uv)
+float cornerCoverage(vec2 uv)
 {
     float aspect = resolution.x / max(resolution.y, 1.0);
     vec2 pos = (uv - 0.5) * vec2(aspect, 1.0);
 
+    // Approximately one physical output pixel of edge smoothing.
+    float feather = max(0.65 * length(fwidth(pos)), 0.00001);
+    float coverage = 1.0;
     float r;
+    vec2 c;
 
-    // Top-left
     r = min(topLeftRadius, min(0.25, aspect * 0.5));
-    if (r > 0.0) {
-        vec2 c = vec2(-aspect * 0.5 + r, -0.5 + r);
-        if (pos.x < c.x && pos.y < c.y && distance(pos, c) > r)
-            return true;
-    }
+    c = vec2(-aspect * 0.5 + r, -0.5 + r);
+    if (r > 0.0 && pos.x < c.x && pos.y < c.y)
+        coverage = min(coverage,
+            1.0 - smoothstep(-feather, feather, distance(pos, c) - r));
 
-    // Top-right
     r = min(topRightRadius, min(0.25, aspect * 0.5));
-    if (r > 0.0) {
-        vec2 c = vec2(aspect * 0.5 - r, -0.5 + r);
-        if (pos.x > c.x && pos.y < c.y && distance(pos, c) > r)
-            return true;
-    }
+    c = vec2(aspect * 0.5 - r, -0.5 + r);
+    if (r > 0.0 && pos.x > c.x && pos.y < c.y)
+        coverage = min(coverage,
+            1.0 - smoothstep(-feather, feather, distance(pos, c) - r));
 
-    // Bottom-left
     r = min(bottomLeftRadius, min(0.25, aspect * 0.5));
-    if (r > 0.0) {
-        vec2 c = vec2(-aspect * 0.5 + r, 0.5 - r);
-        if (pos.x < c.x && pos.y > c.y && distance(pos, c) > r)
-            return true;
-    }
+    c = vec2(-aspect * 0.5 + r, 0.5 - r);
+    if (r > 0.0 && pos.x < c.x && pos.y > c.y)
+        coverage = min(coverage,
+            1.0 - smoothstep(-feather, feather, distance(pos, c) - r));
 
-    // Bottom-right
     r = min(bottomRightRadius, min(0.25, aspect * 0.5));
-    if (r > 0.0) {
-        vec2 c = vec2(aspect * 0.5 - r, 0.5 - r);
-        if (pos.x > c.x && pos.y > c.y && distance(pos, c) > r)
-            return true;
-    }
+    c = vec2(aspect * 0.5 - r, 0.5 - r);
+    if (r > 0.0 && pos.x > c.x && pos.y > c.y)
+        coverage = min(coverage,
+            1.0 - smoothstep(-feather, feather, distance(pos, c) - r));
 
-    return false;
+    return coverage;
 }
 
 vec2 remapRoundedCorner(vec2 pos, vec2 center, float radius)
@@ -191,6 +192,9 @@ vec2 remapRoundedCorner(vec2 pos, vec2 center, float radius)
     // Inverse Fernandez-Guasti squircle mapping.
     // Map a circular aperture quadrant back into its square source region.
     vec2 d = (pos - center) / radius;
+    float dLength = length(d);
+    if (dLength > 1.0)
+        d /= dLength;
 
     float x = clamp(d.x, -1.0, 1.0);
     float y = clamp(d.y, -1.0, 1.0);
@@ -208,6 +212,22 @@ vec2 remapRoundedCorner(vec2 pos, vec2 center, float radius)
         sqrt(max(b + K * y, 0.0)) -
         sqrt(max(b - K * y, 0.0))
     );
+
+    // Fourth-power correction for smooth transitions into straight edges.
+    // This preserves the circular boundary while making the first
+    // derivatives approach the identity at the corner-region joins.
+    float r2 = x * x + y * y;
+
+    float wx = max(0.0, 1.0 - r2)
+             / max(1.0 - y * y, 1e-10);
+    float wy = max(0.0, 1.0 - r2)
+             / max(1.0 - x * x, 1e-10);
+
+    float gx = inversesqrt(max(1.0 - 0.5 * y * y, 1e-10));
+    float gy = inversesqrt(max(1.0 - 0.5 * x * x, 1e-10));
+
+    square.x += x * (1.0 - gx) * pow(wx, 4.0);
+    square.y += y * (1.0 - gy) * pow(wy, 4.0);
 
     return center + square * radius;
 }
@@ -242,14 +262,78 @@ void main(void)
          vec2(horizontalPosition, verticalPosition)) /
         vec2(horizontalSize, verticalSize) + vec2(0.5);
 
-    // The aperture is defined in output coordinates, independently of the warp.
-    if (outsideCorner(geometryUV)) {
-        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
-        return;
-    }
+    vec2 uv;
+    float apertureCoverage;
 
-    vec2 uv = geometryUV;
-    vec2 p = uv * 2.0 - 1.0;
+    if (useHarmonicLut != 0) {
+        // The LUT is stored with its first row at the top.
+        // OpenGL interprets the first uploaded row as the bottom.
+        // The first uploaded LUT row contains top-origin data,
+        // which OpenGL places at texture coordinate Y=0.
+        vec2 lookupUV = geometryUV;
+
+        // Fixed experimental radii: TL, TR, BL, BR.
+        float aspect = resolution.x / max(resolution.y, 1.0);
+        vec2 pos = (geometryUV - 0.5) * vec2(aspect, 1.0);
+        vec2 halfSize = vec2(aspect * 0.5, 0.5);
+
+        float radius =
+            pos.x < 0.0
+                ? (pos.y < 0.0 ? 0.20 : 0.08)
+                : (pos.y < 0.0 ? 0.12 : 0.04);
+
+        // Signed distance to the rounded rectangle.
+        vec2 q = abs(pos) - (halfSize - vec2(radius));
+        float distanceToEdge =
+            length(max(q, vec2(0.0))) +
+            min(max(q.x, q.y), 0.0) - radius;
+
+        vec4 harmonicSample = texture(harmonicLut, lookupUV);
+
+        if (useHarmonicSdf != 0) {
+            // B contains signed physical-coordinate distance.
+            // Positive distances are inside the curved aperture.
+            float signedDistance = harmonicSample.b;
+            float feather = max(
+                fwidth(signedDistance),
+                1.0 / max(resolution.y, 1.0)
+            );
+
+            apertureCoverage = smoothstep(
+                -feather, feather, signedDistance
+            );
+        } else {
+            // Original harmonic rounded-rectangle aperture.
+            float feather = max(
+                fwidth(distanceToEdge), 0.00001
+            );
+
+            apertureCoverage = 1.0 - smoothstep(
+                -feather, feather, distanceToEdge
+            );
+        }
+
+        // Position/size can move coordinates outside the LUT.
+        if (any(lessThan(geometryUV, vec2(0.0))) ||
+            any(greaterThan(geometryUV, vec2(1.0)))) {
+            apertureCoverage = 0.0;
+        }
+
+        if (apertureCoverage <= 0.0) {
+            fragColor = vec4(vec3(0.44), 1.0);
+            return;
+        }
+
+        uv = harmonicSample.rg;
+
+        // The LUT returns top-origin source coordinates.
+        // The shared framebuffer conversion flips Y later.
+
+        // Diagnostic: highlight out-of-range LUT coordinates.
+    } else {
+        // Original power-4 geometry.
+        uv = geometryUV;
+        vec2 p = uv * 2.0 - 1.0;
 
     // Define the four curved boundaries in output coordinates.
     // Positive curvature moves the middle of an edge inward.
@@ -258,10 +342,22 @@ void main(void)
     float leftEdge = -1.0 + leftCurvature * (1.0 - p.y * p.y);
     float rightEdge = 1.0 - rightCurvature * (1.0 - p.y * p.y);
 
-    // Pixels outside the curved aperture are black.
-    if (p.y < topEdge || p.y > bottomEdge ||
-        p.x < leftEdge || p.x > rightEdge) {
-        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    // Signed distance approximation to the four curved edges.
+    // Positive values are inside the aperture.
+    float edgeDistance = min(
+        min(p.y - topEdge, bottomEdge - p.y),
+        min(p.x - leftEdge, rightEdge - p.x)
+    );
+
+    // Antialias the curved-edge boundary.
+    float edgeFeather = max(fwidth(edgeDistance), 0.00001);
+    float edgeCoverage = smoothstep(
+        -edgeFeather, edgeFeather, edgeDistance
+    );
+
+    // Skip fragments completely outside the aperture.
+    if (edgeCoverage <= 0.0) {
+        fragColor = vec4(0.44, 0.44, 0.44, 1.0);
         return;
     }
 
@@ -272,6 +368,18 @@ void main(void)
              / max(rightEdge - leftEdge, 0.001) - 1.0;
     warped.y = 2.0 * (p.y - topEdge)
              / max(bottomEdge - topEdge, 0.001) - 1.0;
+
+    // Evaluate the rounded aperture in the same coordinates
+    // used by the corner texture remapping.
+    // Both edge curvature and corner rounding now contribute
+    // to the final aperture coverage.
+    float cornerAlpha = cornerCoverage(warped * 0.5 + 0.5);
+    apertureCoverage = min(edgeCoverage, cornerAlpha);
+
+    if (apertureCoverage <= 0.0) {
+        fragColor = vec4(0.44, 0.44, 0.44, 1.0);
+        return;
+    }
 
     // Convert to aspect-correct coordinates for corner remapping.
     float aspect = resolution.x / max(resolution.y, 1.0);
@@ -301,10 +409,25 @@ void main(void)
     // Convert back to normalized screen coordinates.
     uv = pos / vec2(aspect, 1.0) + 0.5;
 
-    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
-        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
-        return;
+    // Fade at the source texture boundaries instead of introducing
+    // a second hard cutoff inside the antialiased aperture.
+    float sourceDistance = min(
+        min(uv.x, 1.0 - uv.x),
+        min(uv.y, 1.0 - uv.y)
+    );
+    float sourceFeather = max(fwidth(sourceDistance), 0.00001);
+    float sourceCoverage = smoothstep(
+        -sourceFeather, sourceFeather, sourceDistance
+    );
+    apertureCoverage = min(apertureCoverage, sourceCoverage);
+
+    // Clamp sampling at the antialiased aperture boundary.
+    uv = clamp(uv, vec2(0.0), vec2(1.0));
+
     }
+
+    // Shared sampling and CRT processing for both geometry modes.
+    uv = clamp(uv, vec2(0.0), vec2(1.0));
 
     // Convert screen coordinates back to framebuffer texture coordinates.
     uv.y = 1.0 - uv.y;
@@ -349,7 +472,11 @@ void main(void)
     }
 
     lin = pow(max(lin, vec3(0.0)), vec3(1.0 / max(gammaAdj, 0.05)));
-    fragColor = vec4(clamp(toSRGB(lin), vec3(0.0), vec3(1.0)), 1.0);
+    vec3 finalColor = clamp(toSRGB(lin), vec3(0.0), vec3(1.0));
+    fragColor = vec4(
+        mix(vec3(0.44), finalColor, smoothstep(0.25, 0.75, apertureCoverage)),
+        1.0
+    );
 }
 )");
 
@@ -371,6 +498,9 @@ CrtEffect::CrtEffect()
     if (m_valid) {
         m_locResolution       = m_shader->uniformLocation("resolution");
         m_locTexture          = m_shader->uniformLocation("sampler");
+        m_locHarmonicLut      = m_shader->uniformLocation("harmonicLut");
+        m_locUseHarmonicLut   = m_shader->uniformLocation("useHarmonicLut");
+        m_locUseHarmonicSdf   = m_shader->uniformLocation("useHarmonicSdf");
         m_locPassthrough     = m_shader->uniformLocation("passthrough");
         m_locBrightness       = m_shader->uniformLocation("brightness");
         m_locContrast         = m_shader->uniformLocation("contrast");
@@ -465,6 +595,71 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
         return;
     }
 
+
+    // Experimental harmonic LUT: upload once, only when explicitly requested.
+    // The existing power-4 shader remains active at this stage.
+    if (!m_harmonicLutAttempted &&
+        qEnvironmentVariableIsSet("CRT_HARMONIC_LUT")) {
+
+        m_harmonicLutAttempted = true;
+        const QString path = qEnvironmentVariable("CRT_HARMONIC_LUT");
+        QFile file(path);
+
+        constexpr int lutWidth = 480;
+        constexpr int lutHeight = 270;
+        constexpr qsizetype expectedBytes =
+            lutWidth * lutHeight * 4 * sizeof(float);
+
+        if (!file.open(QIODevice::ReadOnly)) {
+            qWarning() << "CRT harmonic LUT: cannot open" << path;
+        } else {
+            const QByteArray bytes = file.readAll();
+
+            if (bytes.size() != expectedBytes) {
+                qWarning() << "CRT harmonic LUT: invalid size"
+                           << bytes.size();
+            } else {
+                m_harmonicLut = GLTexture::allocate(
+                    GL_RGBA32F, QSize(lutWidth, lutHeight));
+
+                if (!m_harmonicLut) {
+                    qWarning() << "CRT harmonic LUT: allocation failed";
+                } else {
+                    GLint previousActive = GL_TEXTURE0;
+                    glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActive);
+
+                    glActiveTexture(GL_TEXTURE1);
+                    GLint previousBinding = 0;
+                    glGetIntegerv(GL_TEXTURE_BINDING_2D,
+                                  &previousBinding);
+
+                    m_harmonicLut->bind();
+                    m_harmonicLut->setFilter(GL_LINEAR);
+                    m_harmonicLut->setWrapMode(GL_CLAMP_TO_EDGE);
+
+                    glTexSubImage2D(
+                        GL_TEXTURE_2D, 0,
+                        0, 0, lutWidth, lutHeight,
+                        GL_RGBA, GL_FLOAT, bytes.constData());
+
+                    const GLenum uploadError = glGetError();
+
+                    glBindTexture(GL_TEXTURE_2D, previousBinding);
+                    glActiveTexture(previousActive);
+
+                    if (uploadError != GL_NO_ERROR) {
+                        qWarning() << "CRT harmonic LUT: OpenGL error"
+                                   << Qt::hex << uploadError;
+                        m_harmonicLut.reset();
+                    } else {
+                        qInfo() << "CRT harmonic LUT uploaded:"
+                                << lutWidth << "x" << lutHeight;
+                    }
+                }
+            }
+        }
+    }
+
     if (!st.texture || st.texture->size() != nativeSize
         || st.texture->internalFormat() != fmt) {
         st.framebuffer.reset();
@@ -518,7 +713,21 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     using C = CrtTrinitron::Config;
     m_shader->setUniform(m_locMvp, viewport.projectionMatrix());
     m_shader->setUniform(m_locResolution, QVector2D(nativeSize.width(), nativeSize.height()));
+    const bool harmonicEnabled =
+        m_harmonicLut &&
+        qEnvironmentVariableIntValue("CRT_HARMONIC_GEOMETRY") == 1;
+
     m_shader->setUniform(m_locTexture, 0);
+    m_shader->setUniform(m_locHarmonicLut, 1);
+    m_shader->setUniform(
+        m_locUseHarmonicSdf,
+        harmonicEnabled &&
+        qEnvironmentVariableIntValue("CRT_HARMONIC_SDF") == 1
+            ? 1 : 0
+    );
+    m_shader->setUniform(
+        m_locUseHarmonicLut, harmonicEnabled ? 1 : 0
+    );
     m_shader->setUniform(m_locPassthrough, 0);
     m_shader->setUniform(m_locBrightness, static_cast<float>(C::brightness()));
     m_shader->setUniform(m_locContrast, static_cast<float>(C::contrast()));
@@ -551,12 +760,29 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     if (blendWasEnabled) {
         glDisable(GL_BLEND);
     }
+    GLint previousActiveTexture = GL_TEXTURE0;
+    GLint previousLutBinding = 0;
+
+    if (harmonicEnabled) {
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActiveTexture);
+        glActiveTexture(GL_TEXTURE1);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousLutBinding);
+        m_harmonicLut->bind();
+    }
+
     glActiveTexture(GL_TEXTURE0);
     st.texture->bind();
     vbo->bindArrays();
     vbo->draw(GL_TRIANGLES, 0, 6);
     vbo->unbindArrays();
     st.texture->unbind();
+
+    if (harmonicEnabled) {
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, previousLutBinding);
+        glActiveTexture(previousActiveTexture);
+    }
+
     if (blendWasEnabled) {
         glEnable(GL_BLEND);
     }

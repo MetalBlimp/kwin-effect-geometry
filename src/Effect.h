@@ -41,12 +41,17 @@ private:
     void slotScreenRemoved(LogicalOutput *screen);
 
     std::map<LogicalOutput *, OutputState> m_states;
+    std::unique_ptr<GLTexture> m_harmonicLut;
+    bool m_harmonicLutAttempted = false;
     std::unique_ptr<GLShader> m_shader;
     bool m_valid = false;
 
     int m_locMvp = -1;
     int m_locResolution = -1;
     int m_locTexture = -1;
+    int m_locHarmonicLut = -1;
+    int m_locUseHarmonicLut = -1;
+    int m_locUseHarmonicSdf = -1;
     int m_locPassthrough = -1;
     int m_locBrightness = -1;
     int m_locContrast = -1;

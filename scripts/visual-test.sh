@@ -26,16 +26,20 @@ cat > "$CFG/kwinrc" <<'CONFIG'
 kwin_effect_crtEnabled=true
 
 [CRT]
+HorizontalPosition=0.00
+VerticalPosition=0.00
+HorizontalSize=0.90
+VerticalSize=0.90
 LinkEdges=false
-TopCurvature=0.00
-BottomCurvature=0.00
-LeftCurvature=0.00
-RightCurvature=0.00
+TopCurvature=0.08
+BottomCurvature=0.05
+LeftCurvature=0.04
+RightCurvature=0.06
 LinkCorners=false
 TopLeftRadius=0.20
-TopRightRadius=0.00
-BottomLeftRadius=0.00
-BottomRightRadius=0.00
+TopRightRadius=0.12
+BottomLeftRadius=0.08
+BottomRightRadius=0.04
 CONFIG
 
 export CRT_EFFECT_OUTPUT="*"
@@ -115,9 +119,38 @@ if [[ "$ready" != true ]]; then
     exit 1
 fi
 
-echo "Nested session ready; capturing host desktop."
-env -u XDG_CONFIG_HOME spectacle --fullscreen --background \
+echo "Nested session ready; locating test window."
+
+if ! command -v kdotool >/dev/null 2>&1; then
+    echo "ERROR: kdotool is required for automatic window capture."
+    exit 1
+fi
+
+# Identify the host window containing our nested KWin session.
+window_id="$(
+    kdotool search --name "KDE Wayland Compositor" 2>/dev/null |
+        head -n 1
+)"
+
+if [[ -z "$window_id" ]]; then
+    echo "ERROR: Could not find the nested KWin window."
+    exit 1
+fi
+
+# Focus it before taking the screenshot.
+kdotool windowactivate "$window_id"
+sleep 0.5
+
+echo "Capturing nested KWin window only."
+rm -f "$CAPTURE"
+
+env -u XDG_CONFIG_HOME spectacle --activewindow --background \
     --nonotify --output "$CAPTURE"
+
+if [[ ! -s "$CAPTURE" ]]; then
+    echo "ERROR: Screenshot was not created."
+    exit 1
+fi
 
 echo "=== Capture ==="
 file "$CAPTURE"

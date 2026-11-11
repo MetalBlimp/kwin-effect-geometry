@@ -45,6 +45,30 @@ class Pattern(QWidget):
         p.drawText(w - 210, h - 20, "BOTTOM RIGHT")
         p.drawText(cx - 100, cy - 15, "CENTER")
 
+        # Edge-aligned calibration border, entirely inside the source.
+        # Solid magenta outer band with a black inner outline.
+        thickness = 6
+        inner = 2
+
+        magenta = QColor("#ff8800")
+        black = QColor("#000000")
+
+        # Outer band
+        p.fillRect(0, 0, w, thickness, magenta)
+        p.fillRect(0, h - thickness, w, thickness, magenta)
+        p.fillRect(0, 0, thickness, h, magenta)
+        p.fillRect(w - thickness, 0, thickness, h, magenta)
+
+        # Inner contrast outline
+        p.fillRect(thickness, thickness,
+                   w - 2 * thickness, inner, black)
+        p.fillRect(thickness, h - thickness - inner,
+                   w - 2 * thickness, inner, black)
+        p.fillRect(thickness, thickness,
+                   inner, h - 2 * thickness, black)
+        p.fillRect(w - thickness - inner, thickness,
+                   inner, h - 2 * thickness, black)
+
         p.end()
 
 app = QApplication([])

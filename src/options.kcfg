@@ -50,8 +50,41 @@
             <default>1.5</default><min>0.5</min><max>3.0</max>
         </entry>
 
+        <!-- Legacy setting retained for compatibility. -->
         <entry name="Curvature" type="Double">
             <default>0.0</default><min>0</min><max>0.4</max>
+        </entry>
+
+        <entry name="LinkEdges" type="Bool">
+            <default>true</default>
+        </entry>
+        <entry name="TopCurvature" type="Double">
+            <default>0.0</default><min>-0.4</min><max>0.4</max>
+        </entry>
+        <entry name="BottomCurvature" type="Double">
+            <default>0.0</default><min>-0.4</min><max>0.4</max>
+        </entry>
+        <entry name="LeftCurvature" type="Double">
+            <default>0.0</default><min>-0.4</min><max>0.4</max>
+        </entry>
+        <entry name="RightCurvature" type="Double">
+            <default>0.0</default><min>-0.4</min><max>0.4</max>
+        </entry>
+
+        <entry name="LinkCorners" type="Bool">
+            <default>true</default>
+        </entry>
+        <entry name="TopLeftRadius" type="Double">
+            <default>0.0</default><min>0</min><max>0.25</max>
+        </entry>
+        <entry name="TopRightRadius" type="Double">
+            <default>0.0</default><min>0</min><max>0.25</max>
+        </entry>
+        <entry name="BottomLeftRadius" type="Double">
+            <default>0.0</default><min>0</min><max>0.25</max>
+        </entry>
+        <entry name="BottomRightRadius" type="Double">
+            <default>0.0</default><min>0</min><max>0.25</max>
         </entry>
         <entry name="Vignette" type="Double">
             <default>0.0</default><min>0</min><max>1.0</max>

@@ -35,6 +35,7 @@ void main()
 static const QByteArray s_fragSource = QByteArrayLiteral(R"(
 #version 140
 uniform sampler2D sampler;
+uniform int passthrough;
 uniform vec2  resolution;
 uniform float brightness;
 uniform float contrast;
@@ -49,7 +50,14 @@ uniform float scanlineBeam;
 uniform float glow;
 uniform float glowRadius;
 uniform float saturation;
-uniform float curvature;
+uniform float topCurvature;
+uniform float bottomCurvature;
+uniform float leftCurvature;
+uniform float rightCurvature;
+uniform float topLeftRadius;
+uniform float topRightRadius;
+uniform float bottomLeftRadius;
+uniform float bottomRightRadius;
 uniform float vignette;
 
 in  vec2 texcoord0;
@@ -129,6 +137,77 @@ float scanlineWeight(vec2 px, float period, float beam, float strength)
     float wn    = min(w / avg, 2.5);
     return mix(1.0, wn, strength);
 }
+bool outsideCorner(vec2 uv)
+{
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    vec2 pos = (uv - 0.5) * vec2(aspect, 1.0);
+
+    float r;
+
+    // Top-left
+    r = min(topLeftRadius, min(0.25, aspect * 0.5));
+    if (r > 0.0) {
+        vec2 c = vec2(-aspect * 0.5 + r, -0.5 + r);
+        if (pos.x < c.x && pos.y < c.y && distance(pos, c) > r)
+            return true;
+    }
+
+    // Top-right
+    r = min(topRightRadius, min(0.25, aspect * 0.5));
+    if (r > 0.0) {
+        vec2 c = vec2(aspect * 0.5 - r, -0.5 + r);
+        if (pos.x > c.x && pos.y < c.y && distance(pos, c) > r)
+            return true;
+    }
+
+    // Bottom-left
+    r = min(bottomLeftRadius, min(0.25, aspect * 0.5));
+    if (r > 0.0) {
+        vec2 c = vec2(-aspect * 0.5 + r, 0.5 - r);
+        if (pos.x < c.x && pos.y > c.y && distance(pos, c) > r)
+            return true;
+    }
+
+    // Bottom-right
+    r = min(bottomRightRadius, min(0.25, aspect * 0.5));
+    if (r > 0.0) {
+        vec2 c = vec2(aspect * 0.5 - r, 0.5 - r);
+        if (pos.x > c.x && pos.y > c.y && distance(pos, c) > r)
+            return true;
+    }
+
+    return false;
+}
+
+vec2 remapRoundedCorner(vec2 pos, vec2 center, float radius)
+{
+    if (radius <= 0.0)
+        return pos;
+
+    // Inverse Fernandez-Guasti squircle mapping.
+    // Map a circular aperture quadrant back into its square source region.
+    vec2 d = (pos - center) / radius;
+
+    float x = clamp(d.x, -1.0, 1.0);
+    float y = clamp(d.y, -1.0, 1.0);
+    const float K = 2.82842712475;
+
+    float a = 2.0 + x * x - y * y;
+    float b = 2.0 - x * x + y * y;
+
+    vec2 square;
+    square.x = 0.5 * (
+        sqrt(max(a + K * x, 0.0)) -
+        sqrt(max(a - K * x, 0.0))
+    );
+    square.y = 0.5 * (
+        sqrt(max(b + K * y, 0.0)) -
+        sqrt(max(b - K * y, 0.0))
+    );
+
+    return center + square * radius;
+}
+
 vec3 applyScheme(vec3 lin, int scheme)
 {
     if (scheme == 0) return lin;
@@ -142,17 +221,81 @@ vec3 applyScheme(vec3 lin, int scheme)
 
 void main(void)
 {
-    vec2 uv = texcoord0;
-    if (curvature > 0.0) {
-        vec2 cc  = uv * 2.0 - 1.0;
-        vec2 off = abs(cc.yx) * curvature;
-        cc += cc * off * off;
-        uv = cc * 0.5 + 0.5;
-        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
-            fragColor = vec4(0.0, 0.0, 0.0, 1.0);
-            return;
-        }
+    if (passthrough != 0) {
+        fragColor = texture(sampler, texcoord0);
+        return;
     }
+
+    // Geometry uses screen coordinates: Y=0 at the top.
+    // The framebuffer texture uses Y=1 at the top.
+    vec2 screenUV = vec2(texcoord0.x, 1.0 - texcoord0.y);
+
+    // The aperture is defined in output coordinates, independently of the warp.
+    if (outsideCorner(screenUV)) {
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+
+    vec2 uv = screenUV;
+    vec2 p = uv * 2.0 - 1.0;
+
+    // Define the four curved boundaries in output coordinates.
+    // Positive curvature moves the middle of an edge inward.
+    float topEdge = -1.0 + topCurvature * (1.0 - p.x * p.x);
+    float bottomEdge = 1.0 - bottomCurvature * (1.0 - p.x * p.x);
+    float leftEdge = -1.0 + leftCurvature * (1.0 - p.y * p.y);
+    float rightEdge = 1.0 - rightCurvature * (1.0 - p.y * p.y);
+
+    // Pixels outside the curved aperture are black.
+    if (p.y < topEdge || p.y > bottomEdge ||
+        p.x < leftEdge || p.x > rightEdge) {
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+
+    // Fit the complete source rectangle between the curved boundaries.
+    // This preserves the source edges rather than sampling beyond them.
+    vec2 warped;
+    warped.x = 2.0 * (p.x - leftEdge)
+             / max(rightEdge - leftEdge, 0.001) - 1.0;
+    warped.y = 2.0 * (p.y - topEdge)
+             / max(bottomEdge - topEdge, 0.001) - 1.0;
+
+    // Convert to aspect-correct coordinates for corner remapping.
+    float aspect = resolution.x / max(resolution.y, 1.0);
+    vec2 pos = warped * 0.5 * vec2(aspect, 1.0);
+
+    // Map each rounded aperture corner to the full square source corner.
+    float r = min(topLeftRadius, min(0.25, aspect * 0.5));
+    vec2 c = vec2(-aspect * 0.5 + r, -0.5 + r);
+    if (r > 0.0 && pos.x < c.x && pos.y < c.y)
+        pos = remapRoundedCorner(pos, c, r);
+
+    r = min(topRightRadius, min(0.25, aspect * 0.5));
+    c = vec2(aspect * 0.5 - r, -0.5 + r);
+    if (r > 0.0 && pos.x > c.x && pos.y < c.y)
+        pos = remapRoundedCorner(pos, c, r);
+
+    r = min(bottomLeftRadius, min(0.25, aspect * 0.5));
+    c = vec2(-aspect * 0.5 + r, 0.5 - r);
+    if (r > 0.0 && pos.x < c.x && pos.y > c.y)
+        pos = remapRoundedCorner(pos, c, r);
+
+    r = min(bottomRightRadius, min(0.25, aspect * 0.5));
+    c = vec2(aspect * 0.5 - r, 0.5 - r);
+    if (r > 0.0 && pos.x > c.x && pos.y > c.y)
+        pos = remapRoundedCorner(pos, c, r);
+
+    // Convert back to normalized screen coordinates.
+    uv = pos / vec2(aspect, 1.0) + 0.5;
+
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+
+    // Convert screen coordinates back to framebuffer texture coordinates.
+    uv.y = 1.0 - uv.y;
 
     vec2 px = uv * resolution;
     vec3 lin = toLinear(texture(sampler, uv).rgb);
@@ -216,6 +359,7 @@ CrtEffect::CrtEffect()
     if (m_valid) {
         m_locResolution       = m_shader->uniformLocation("resolution");
         m_locTexture          = m_shader->uniformLocation("sampler");
+        m_locPassthrough     = m_shader->uniformLocation("passthrough");
         m_locBrightness       = m_shader->uniformLocation("brightness");
         m_locContrast         = m_shader->uniformLocation("contrast");
         m_locGamma            = m_shader->uniformLocation("gammaAdj");
@@ -229,7 +373,14 @@ CrtEffect::CrtEffect()
         m_locGlow             = m_shader->uniformLocation("glow");
         m_locGlowRadius       = m_shader->uniformLocation("glowRadius");
         m_locSaturation       = m_shader->uniformLocation("saturation");
-        m_locCurvature        = m_shader->uniformLocation("curvature");
+        m_locTopCurvature     = m_shader->uniformLocation("topCurvature");
+        m_locBottomCurvature  = m_shader->uniformLocation("bottomCurvature");
+        m_locLeftCurvature    = m_shader->uniformLocation("leftCurvature");
+        m_locRightCurvature   = m_shader->uniformLocation("rightCurvature");
+        m_locTopLeftRadius    = m_shader->uniformLocation("topLeftRadius");
+        m_locTopRightRadius   = m_shader->uniformLocation("topRightRadius");
+        m_locBottomLeftRadius = m_shader->uniformLocation("bottomLeftRadius");
+        m_locBottomRightRadius = m_shader->uniformLocation("bottomRightRadius");
         m_locVignette         = m_shader->uniformLocation("vignette");
     }
 
@@ -278,14 +429,19 @@ void CrtEffect::prePaintScreen(ScreenPrePaintData &data)
 void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewport &viewport,
                             int mask, const Region &deviceRegion, LogicalOutput *screen)
 {
+    const QString targetOutput = qEnvironmentVariable("CRT_EFFECT_OUTPUT", QStringLiteral("DP-2"));
+    if (targetOutput != QStringLiteral("*") && screen->name() != targetOutput) {
+        effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
+        return;
+    }
+
     if (!m_valid || !renderTarget.texture()) {
         effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
         return;
     }
 
     OutputState &st = m_states[screen];
-    const qreal scale = viewport.scale();
-    const QSize nativeSize = (QSizeF(screen->geometry().size()) * scale).toSize();
+    const QSize nativeSize = viewport.deviceSize();
     const GLenum fmt = renderTarget.texture()->internalFormat();
 
     if (nativeSize.isEmpty()) {
@@ -318,7 +474,7 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     effects->paintScreen(fboTarget, fboViewport, mask, deviceRegion, screen);
     GLFramebuffer::popFramebuffer();
 
-    const RectF dev = screen->geometry().scaled(scale);
+    const Rect dev = viewport.scaledRenderRect();
     const float x0 = dev.left();
     const float y0 = dev.top();
     const float x1 = dev.right();
@@ -347,6 +503,7 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     m_shader->setUniform(m_locMvp, viewport.projectionMatrix());
     m_shader->setUniform(m_locResolution, QVector2D(nativeSize.width(), nativeSize.height()));
     m_shader->setUniform(m_locTexture, 0);
+    m_shader->setUniform(m_locPassthrough, 0);
     m_shader->setUniform(m_locBrightness, static_cast<float>(C::brightness()));
     m_shader->setUniform(m_locContrast, static_cast<float>(C::contrast()));
     m_shader->setUniform(m_locGamma, static_cast<float>(C::gamma()));
@@ -360,7 +517,14 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     m_shader->setUniform(m_locGlow, static_cast<float>(C::glow()));
     m_shader->setUniform(m_locGlowRadius, static_cast<float>(C::glowRadius()));
     m_shader->setUniform(m_locSaturation, static_cast<float>(C::saturation()));
-    m_shader->setUniform(m_locCurvature, static_cast<float>(C::curvature()));
+    m_shader->setUniform(m_locTopCurvature, static_cast<float>(C::topCurvature()));
+    m_shader->setUniform(m_locBottomCurvature, static_cast<float>(C::bottomCurvature()));
+    m_shader->setUniform(m_locLeftCurvature, static_cast<float>(C::leftCurvature()));
+    m_shader->setUniform(m_locRightCurvature, static_cast<float>(C::rightCurvature()));
+    m_shader->setUniform(m_locTopLeftRadius, static_cast<float>(C::topLeftRadius()));
+    m_shader->setUniform(m_locTopRightRadius, static_cast<float>(C::topRightRadius()));
+    m_shader->setUniform(m_locBottomLeftRadius, static_cast<float>(C::bottomLeftRadius()));
+    m_shader->setUniform(m_locBottomRightRadius, static_cast<float>(C::bottomRightRadius()));
     m_shader->setUniform(m_locVignette, static_cast<float>(C::vignette()));
 
     const GLboolean blendWasEnabled = glIsEnabled(GL_BLEND);
@@ -378,7 +542,6 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     }
     sm->popShader();
 
-    effects->addRepaintFull();
 }
 
 } // namespace KWin

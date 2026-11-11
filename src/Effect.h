@@ -47,6 +47,7 @@ private:
     int m_locMvp = -1;
     int m_locResolution = -1;
     int m_locTexture = -1;
+    int m_locPassthrough = -1;
     int m_locBrightness = -1;
     int m_locContrast = -1;
     int m_locGamma = -1;
@@ -60,7 +61,14 @@ private:
     int m_locGlow = -1;
     int m_locGlowRadius = -1;
     int m_locSaturation = -1;
-    int m_locCurvature = -1;
+    int m_locTopCurvature = -1;
+    int m_locBottomCurvature = -1;
+    int m_locLeftCurvature = -1;
+    int m_locRightCurvature = -1;
+    int m_locTopLeftRadius = -1;
+    int m_locTopRightRadius = -1;
+    int m_locBottomLeftRadius = -1;
+    int m_locBottomRightRadius = -1;
     int m_locVignette = -1;
 };
 

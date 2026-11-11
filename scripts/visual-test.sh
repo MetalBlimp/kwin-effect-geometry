@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SRC="$(cd "$(dirname "$0")/.." && pwd)"
+CFG="$(mktemp -d /tmp/crt-visual.XXXXXX)"
+LOG=/tmp/crt-effect-visual.log
+CAPTURE=/tmp/crt-effect-visual.png
+SOCKET="crt-visual-$$"
+READY="/tmp/crt-visual-ready-$$"
+RELEASE="/tmp/crt-visual-release-$$"
+session_pid=""
+
+cleanup() {
+    touch "$RELEASE" 2>/dev/null || true
+    if [[ -n "$session_pid" ]]; then
+        kill "$session_pid" 2>/dev/null || true
+        wait "$session_pid" 2>/dev/null || true
+    fi
+    rm -rf "$CFG"
+    rm -f "$READY" "$RELEASE"
+}
+trap cleanup EXIT INT TERM
+
+cat > "$CFG/kwinrc" <<'CONFIG'
+[Plugins]
+kwin_effect_crtEnabled=true
+
+[CRT]
+LinkEdges=false
+TopCurvature=0.00
+BottomCurvature=0.00
+LeftCurvature=0.00
+RightCurvature=0.00
+LinkCorners=false
+TopLeftRadius=0.20
+TopRightRadius=0.00
+BottomLeftRadius=0.00
+BottomRightRadius=0.00
+CONFIG
+
+export CRT_EFFECT_OUTPUT="*"
+export QT_PLUGIN_PATH="$SRC/build/bin:${QT_PLUGIN_PATH:-}"
+export XDG_CONFIG_HOME="$CFG"
+
+dbus-run-session -- bash -c '
+    set -euo pipefail
+    SOCKET="$1"
+    SRC="$2"
+    LOG="$3"
+    READY="$4"
+    RELEASE="$5"
+
+    kwin_wayland --socket "$SOCKET" --width 1600 --height 900 \
+        --scale 1.0 --no-lockscreen --no-global-shortcuts >"$LOG" 2>&1 &
+    kp=$!
+
+    export WAYLAND_DISPLAY="$SOCKET"
+    export QT_QPA_PLATFORM=wayland
+    pp=""
+
+    cleanup_inner() {
+        [[ -n "$pp" ]] && kill "$pp" 2>/dev/null || true
+        kill "$kp" 2>/dev/null || true
+        [[ -n "$pp" ]] && wait "$pp" 2>/dev/null || true
+        wait "$kp" 2>/dev/null || true
+    }
+    trap cleanup_inner EXIT INT TERM
+
+    ready=false
+    for i in $(seq 1 40); do
+        if wayland-info >/dev/null 2>&1; then
+            ready=true
+            break
+        fi
+        sleep 0.25
+    done
+
+    if [[ "$ready" != true ]]; then
+        echo "Nested Wayland socket did not become ready."
+        exit 1
+    fi
+
+    python3 "$SRC/scripts/test-pattern.py" &
+    pp=$!
+    sleep 4
+
+    if ! kill -0 "$pp" 2>/dev/null; then
+        echo "Test-pattern client exited unexpectedly."
+        exit 1
+    fi
+
+    touch "$READY"
+
+    while [[ ! -e "$RELEASE" ]]; do
+        kill -0 "$kp" 2>/dev/null || exit 1
+        kill -0 "$pp" 2>/dev/null || exit 1
+        sleep 0.25
+    done
+' _ "$SOCKET" "$SRC" "$LOG" "$READY" "$RELEASE" &
+session_pid=$!
+
+ready=false
+for i in $(seq 1 80); do
+    if [[ -e "$READY" ]]; then
+        ready=true
+        break
+    fi
+    kill -0 "$session_pid" 2>/dev/null || break
+    sleep 0.25
+done
+
+if [[ "$ready" != true ]]; then
+    echo "Nested session failed to become ready."
+    tail -50 "$LOG"
+    exit 1
+fi
+
+echo "Nested session ready; capturing host desktop."
+env -u XDG_CONFIG_HOME spectacle --fullscreen --background \
+    --nonotify --output "$CAPTURE"
+
+echo "=== Capture ==="
+file "$CAPTURE"
+echo "Saved to $CAPTURE"
+
+touch "$RELEASE"
+wait "$session_pid"
+session_pid=""
+
+echo "=== Nested KWin errors ==="
+grep -Ei 'error|failed|fatal|shader|framebuffer' "$LOG" | tail -20 || true

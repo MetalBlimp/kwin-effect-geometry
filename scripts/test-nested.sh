@@ -57,7 +57,8 @@ chmod +x "$LAUNCH"
 echo ">> Nested KWin starting (effect: kwin_effect_crt). Close the window to exit."
 echo ">> Your real session is untouched."
 
-exec env \
+env \
+    CRT_EFFECT_OUTPUT="*" \
     QT_PLUGIN_PATH="$SRC/build/bin:${QT_PLUGIN_PATH:-}" \
     XDG_CONFIG_HOME="$CFG" \
     dbus-run-session -- \

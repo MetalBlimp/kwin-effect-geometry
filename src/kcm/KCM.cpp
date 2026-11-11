@@ -4,6 +4,7 @@
 
 #include <KLocalizedString>
 #include <QComboBox>
+#include <QCheckBox>
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDoubleSpinBox>
@@ -75,7 +76,69 @@ KCM::KCM(QObject *parent, const KPluginMetaData &args)
     form->addRow(hsep());
     form->addRow(i18n("Glow:"), dbl(QStringLiteral("kcfg_Glow"), 0.0, 0.6, 0.01));
     form->addRow(i18n("Glow radius:"), dbl(QStringLiteral("kcfg_GlowRadius"), 0.5, 3.0, 0.1));
-    form->addRow(i18n("Curvature:"), dbl(QStringLiteral("kcfg_Curvature"), 0.0, 0.4, 0.01));
+
+    form->addRow(hsep());
+    form->addRow(new QLabel(i18n("Edge curvature")));
+    auto *linkEdges = new QCheckBox(i18n("Link all edges"));
+    linkEdges->setObjectName(QStringLiteral("kcfg_LinkEdges"));
+    form->addRow(linkEdges);
+
+    auto *top = dbl(QStringLiteral("kcfg_TopCurvature"), -0.4, 0.4, 0.01);
+    auto *bottom = dbl(QStringLiteral("kcfg_BottomCurvature"), -0.4, 0.4, 0.01);
+    auto *left = dbl(QStringLiteral("kcfg_LeftCurvature"), -0.4, 0.4, 0.01);
+    auto *right = dbl(QStringLiteral("kcfg_RightCurvature"), -0.4, 0.4, 0.01);
+    form->addRow(i18n("Top:"), top);
+    form->addRow(i18n("Bottom:"), bottom);
+    form->addRow(i18n("Left:"), left);
+    form->addRow(i18n("Right:"), right);
+
+    auto syncEdges = [=](QDoubleSpinBox *source) {
+        if (!linkEdges->isChecked()) return;
+        for (auto *target : {top, bottom, left, right}) {
+            if (target != source) {
+                target->setValue(source->value());
+            }
+        }
+    };
+    for (auto *control : {top, bottom, left, right}) {
+        connect(control, qOverload<double>(&QDoubleSpinBox::valueChanged),
+                this, [=](double) { syncEdges(control); });
+    }
+    connect(linkEdges, &QCheckBox::toggled, this, [=](bool linked) {
+        if (linked) syncEdges(top);
+    });
+
+    form->addRow(hsep());
+    form->addRow(new QLabel(i18n("Corner radius")));
+    auto *linkCorners = new QCheckBox(i18n("Link all corners"));
+    linkCorners->setObjectName(QStringLiteral("kcfg_LinkCorners"));
+    form->addRow(linkCorners);
+
+    auto *tl = dbl(QStringLiteral("kcfg_TopLeftRadius"), 0.0, 0.25, 0.005);
+    auto *tr = dbl(QStringLiteral("kcfg_TopRightRadius"), 0.0, 0.25, 0.005);
+    auto *bl = dbl(QStringLiteral("kcfg_BottomLeftRadius"), 0.0, 0.25, 0.005);
+    auto *br = dbl(QStringLiteral("kcfg_BottomRightRadius"), 0.0, 0.25, 0.005);
+    form->addRow(i18n("Top left:"), tl);
+    form->addRow(i18n("Top right:"), tr);
+    form->addRow(i18n("Bottom left:"), bl);
+    form->addRow(i18n("Bottom right:"), br);
+
+    auto syncCorners = [=](QDoubleSpinBox *source) {
+        if (!linkCorners->isChecked()) return;
+        for (auto *target : {tl, tr, bl, br}) {
+            if (target != source) {
+                target->setValue(source->value());
+            }
+        }
+    };
+    for (auto *control : {tl, tr, bl, br}) {
+        connect(control, qOverload<double>(&QDoubleSpinBox::valueChanged),
+                this, [=](double) { syncCorners(control); });
+    }
+    connect(linkCorners, &QCheckBox::toggled, this, [=](bool linked) {
+        if (linked) syncCorners(tl);
+    });
+
     form->addRow(i18n("Vignette:"), dbl(QStringLiteral("kcfg_Vignette"), 0.0, 1.0, 0.01));
 
     form->addRow(hsep());
@@ -89,6 +152,18 @@ KCM::KCM(QObject *parent, const KPluginMetaData &args)
     form->addRow(hint);
 
     addConfig(Config::self(), widget());
+
+    // When loaded linked, use the first control as the common starting value.
+    if (linkEdges->isChecked()) {
+        bottom->setValue(top->value());
+        left->setValue(top->value());
+        right->setValue(top->value());
+    }
+    if (linkCorners->isChecked()) {
+        tr->setValue(tl->value());
+        bl->setValue(tl->value());
+        br->setValue(tl->value());
+    }
 }
 
 void KCM::save()

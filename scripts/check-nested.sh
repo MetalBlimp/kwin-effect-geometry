@@ -54,7 +54,47 @@ env \
             echo "=== Support information ==="
             qdbus org.kde.KWin /Effects org.kde.kwin.Effects.supportInformation kwin_effect_crt
         } > "$OUT" 2>&1
-        sleep "${CRT_NESTED_HOLD_SECONDS:-0}"
+        if [[ "${CRT_TEST_GEOMETRY_CHANGES:-0}" == "1" ]]; then
+              echo "=== Waiting for initial native LUT ==="
+              sleep 3
+
+              echo "=== Checking KWin reconfigure method ==="
+              if ! qdbus org.kde.KWin /KWin | grep -q 'reconfigure'; then
+                  echo "KWin reconfigure method not found"
+                  exit 1
+              fi
+
+              qdbus org.kde.KWin /Effects | grep -i reconfig || true
+              echo "=== Change 1: top-left radius = 0.05 ==="
+              kwriteconfig6 --file "$CFG/kwinrc" \
+                  --group CRT --key TopLeftRadius 0.05
+
+              qdbus org.kde.KWin /Effects org.kde.kwin.Effects.reconfigureEffect kwin_effect_crt
+              sleep 3
+
+              echo "=== Change 2: top-left radius = 0.15 ==="
+              kwriteconfig6 --file "$CFG/kwinrc" \
+                  --group CRT --key TopLeftRadius 0.15
+
+              qdbus org.kde.KWin /Effects org.kde.kwin.Effects.reconfigureEffect kwin_effect_crt
+              sleep 3
+
+              echo "=== Rapid geometry changes ==="
+
+              for radius in 0.04 0.08 0.12 0.20; do
+                  kwriteconfig6 --file "$CFG/kwinrc" \
+                      --group CRT --key TopLeftRadius "$radius"
+
+                  qdbus org.kde.KWin /Effects \
+                      org.kde.kwin.Effects.reconfigureEffect kwin_effect_crt
+              done
+
+              sleep 4
+
+              echo "=== Geometry-change test completed ==="
+          fi
+
+          sleep "${CRT_NESTED_HOLD_SECONDS:-0}"
     '
 
 echo "Diagnostic results: $OUT"

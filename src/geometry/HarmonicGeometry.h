@@ -14,6 +14,13 @@ struct Settings {
     double bottom = 0.05;
     double left = 0.04;
     double right = 0.06;
+
+    double horizontalSkewPercent = 0.0;
+    double verticalSkewPercent = 0.0;
+    double horizontalTrapezoidPercent = 0.0;
+    double verticalTrapezoidPercent = 0.0;
+
+    double aspect = 16.0 / 9.0;
 };
 
 struct Grid {
@@ -21,6 +28,7 @@ struct Grid {
     int height = 0;
     std::vector<double> x;
     std::vector<double> y;
+    double aspect = 16.0 / 9.0;
 };
 
 Grid solve(const Settings &settings,

@@ -31,6 +31,7 @@ public:
                      int mask, const Region &deviceRegion, LogicalOutput *screen) override;
 
     bool isActive() const override;
+    bool blocksDirectScanout() const override;
     int requestedEffectChainPosition() const override { return 0; }
 
     static bool supported();
@@ -48,9 +49,11 @@ private:
 
     std::map<LogicalOutput *, OutputState> m_states;
     QFutureWatcher<CrtGeometry::LUT> m_nativeWatcher;
-    std::array<double, 8> m_nativeSettings{};
-    std::array<double, 8> m_workerSettings{};
+    std::array<double, 13> m_nativeSettings{};
+    std::array<double, 13> m_workerSettings{};
     bool m_nativeHasSettings = false;
+    double m_nativeOutputAspect = 0.0;
+    LogicalOutput *m_nativeOutput = nullptr;
     std::optional<CrtGeometry::LUT> m_pendingNativeLut;
 
     std::unique_ptr<GLTexture> m_harmonicLut;
@@ -78,6 +81,8 @@ private:
     int m_locGlow = -1;
     int m_locGlowRadius = -1;
     int m_locSaturation = -1;
+    int m_locRotationDegrees = -1;
+    int m_locRotationCenter = -1;
     int m_locHorizontalPosition = -1;
     int m_locVerticalPosition = -1;
     int m_locHorizontalSize = -1;

@@ -17,7 +17,7 @@ LUT generateLUT(const Grid &grid, int width, int height)
 
     const int gw = grid.width;
     const int gh = grid.height;
-    constexpr double aspect = 16.0 / 9.0;
+    const double aspect = grid.aspect;
     constexpr double tolerance = 1e-10;
 
     auto vertex = [gw](int i, int j) {

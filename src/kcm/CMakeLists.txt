@@ -19,3 +19,14 @@ target_link_libraries(kwin_effect_crt_config
     KF6::ConfigGui
     KF6::I18n
 )
+
+# Development-only standalone KCM launcher.
+add_executable(crt_kcm_test_host test-host.cpp)
+target_link_libraries(crt_kcm_test_host PRIVATE
+    Qt6::Widgets
+    KF6::KCMUtils
+    KF6::CoreAddons
+)
+set_target_properties(crt_kcm_test_host PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)

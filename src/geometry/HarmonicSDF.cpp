@@ -22,7 +22,7 @@ void addSignedDistance(const Grid &grid, LUT &lut)
     const int w = lut.width;
     const int h = lut.height;
 
-    constexpr double aspect = 16.0 / 9.0;
+    const double aspect = grid.aspect;
 
     auto vertex = [&](int i, int j) -> Point {
         int k = j * gw + i;

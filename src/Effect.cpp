@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Effect.h"
+#include <QSaveFile>
+#include <QFileInfo>
+#include <QElapsedTimer>
 #include "geometry/HarmonicSDF.h"
 #include "Config.h"
 
@@ -57,6 +60,8 @@ uniform float scanlineBeam;
 uniform float glow;
 uniform float glowRadius;
 uniform float saturation;
+uniform float rotationDegrees;
+uniform vec2 rotationCenter;
 uniform float horizontalPosition;
 uniform float verticalPosition;
 uniform float horizontalSize;
@@ -255,6 +260,24 @@ void main(void)
     // Geometry uses screen coordinates: Y=0 at the top.
     // The framebuffer texture uses Y=1 at the top.
     vec2 screenUV = vec2(texcoord0.x, 1.0 - texcoord0.y);
+
+    // Inverse rotation: positive degrees rotate the visible image clockwise.
+    // Correct for output aspect ratio so circles remain circular.
+    float angle = radians(rotationDegrees);
+    float cs = cos(angle);
+    float sn = sin(angle);
+    float aspectRotation = resolution.x / max(resolution.y, 1.0);
+
+    vec2 delta = (screenUV - rotationCenter)
+               * vec2(aspectRotation, 1.0);
+
+    vec2 inverseDelta = vec2(
+        cs * delta.x + sn * delta.y,
+       -sn * delta.x + cs * delta.y
+    );
+
+    screenUV = rotationCenter
+             + inverseDelta / vec2(aspectRotation, 1.0);
 
     // Move and scale the complete CRT image, including its aperture.
     // Positive X moves right; positive Y moves down.
@@ -517,6 +540,8 @@ CrtEffect::CrtEffect()
         m_locGlow             = m_shader->uniformLocation("glow");
         m_locGlowRadius       = m_shader->uniformLocation("glowRadius");
         m_locSaturation       = m_shader->uniformLocation("saturation");
+        m_locRotationDegrees = m_shader->uniformLocation("rotationDegrees");
+        m_locRotationCenter = m_shader->uniformLocation("rotationCenter");
         m_locHorizontalPosition = m_shader->uniformLocation("horizontalPosition");
         m_locVerticalPosition = m_shader->uniformLocation("verticalPosition");
         m_locHorizontalSize = m_shader->uniformLocation("horizontalSize");
@@ -538,12 +563,14 @@ CrtEffect::CrtEffect()
             &QFutureWatcher<CrtGeometry::LUT>::finished,
             this,
             [this]() {
-        if (m_workerSettings == m_nativeSettings) {
+        if (m_nativeHasSettings &&
+            m_workerSettings == m_nativeSettings) {
             auto lut = m_nativeWatcher.result();
 
             if (!lut.rgba.empty()) {
                 qInfo() << "CRT native harmonic LUT ready:"
                         << lut.width << "x" << lut.height;
+
                 m_pendingNativeLut = std::move(lut);
                 effects->addRepaintFull();
             } else {
@@ -553,7 +580,8 @@ CrtEffect::CrtEffect()
             qInfo() << "CRT discarded obsolete harmonic LUT";
         }
 
-        if (m_workerSettings != m_nativeSettings)
+        if (m_nativeHasSettings &&
+            m_workerSettings != m_nativeSettings)
             startNativeGeometry();
     });
 
@@ -580,18 +608,38 @@ bool CrtEffect::supported()
 
 bool CrtEffect::isActive() const
 {
+    if (qEnvironmentVariableIntValue("CRT_TEST_INACTIVE") == 1)
+        return false;
+
     return m_valid;
 }
 
 
+bool CrtEffect::blocksDirectScanout() const
+{
+    // Diagnostic only: permit scanout when CRT drawing is bypassed.
+    if (qEnvironmentVariableIntValue("CRT_TEST_DIRECT") == 1)
+        return qEnvironmentVariableIntValue("CRT_TEST_ALLOW_SCANOUT") != 1;
+
+    return true;
+}
+
+// Native geometry is enabled for normal desktop use.
+static bool crtOptionEnabled(const char *name)
+{
+    return !qEnvironmentVariableIsSet(name) ||
+        qEnvironmentVariableIntValue(name) == 1;
+}
+
 void CrtEffect::requestNativeGeometry()
 {
-    if (qEnvironmentVariableIntValue("CRT_HARMONIC_NATIVE") != 1)
+    if (!crtOptionEnabled("CRT_HARMONIC_NATIVE") ||
+        m_nativeOutputAspect <= 0.0)
         return;
 
     using C = CrtTrinitron::Config;
 
-    const std::array<double, 8> settings{
+    const std::array<double, 13> settings{
         C::topLeftRadius(),
         C::topRightRadius(),
         C::bottomLeftRadius(),
@@ -599,7 +647,12 @@ void CrtEffect::requestNativeGeometry()
         C::topCurvature(),
         C::bottomCurvature(),
         C::leftCurvature(),
-        C::rightCurvature()
+        C::rightCurvature(),
+        m_nativeOutputAspect,
+        C::horizontalSkewPercent(),
+        C::verticalSkewPercent(),
+        C::horizontalTrapezoidPercent(),
+        C::verticalTrapezoidPercent()
     };
 
     if (m_nativeHasSettings && settings == m_nativeSettings)
@@ -618,9 +671,13 @@ void CrtEffect::startNativeGeometry()
     m_workerSettings = m_nativeSettings;
     const auto values = m_workerSettings;
 
-    qInfo() << "CRT native harmonic generation started";
+    qInfo() << "CRT native harmonic generation started"
+            << "aspect" << values[8];
 
     m_nativeWatcher.setFuture(QtConcurrent::run([values]() {
+        QElapsedTimer solverTimer;
+        solverTimer.start();
+
         CrtGeometry::Settings settings;
 
         settings.topLeft = values[0];
@@ -631,14 +688,44 @@ void CrtEffect::startNativeGeometry()
         settings.bottom = values[5];
         settings.left = values[6];
         settings.right = values[7];
+        settings.aspect = values[8];
+        settings.horizontalSkewPercent = values[9];
+        settings.verticalSkewPercent = values[10];
+        settings.horizontalTrapezoidPercent = values[11];
+        settings.verticalTrapezoidPercent = values[12];
 
         auto grid = CrtGeometry::solve(settings);
+
+        if (grid.width < 2 || grid.height < 2 ||
+            grid.x.empty() || grid.y.empty()) {
+            qWarning() << "CRT invalid geometry; retaining previous LUT";
+            return CrtGeometry::LUT{};
+        }
+
+        const qint64 afterSolveNs = solverTimer.nsecsElapsed();
         auto lut = CrtGeometry::generateLUT(grid);
+        const qint64 afterLutNs = solverTimer.nsecsElapsed();
 
         if (!CrtGeometry::extrapolateCoordinates(lut))
             return CrtGeometry::LUT{};
+        const qint64 afterExtrapNs = solverTimer.nsecsElapsed();
 
         CrtGeometry::addSignedDistance(grid, lut);
+        const qint64 afterSdfNs = solverTimer.nsecsElapsed();
+
+        if (qEnvironmentVariableIntValue(
+                "CRT_HARMONIC_STAGE_TIMING") == 1) {
+            constexpr double nsToMs = 1.0 / 1000000.0;
+
+            qInfo() << "CRT_STAGE_TIMING"
+                    << "solve_ms" << afterSolveNs * nsToMs
+                    << "lut_ms" << (afterLutNs - afterSolveNs) * nsToMs
+                    << "extrap_ms" << (afterExtrapNs - afterLutNs) * nsToMs
+                    << "sdf_ms" << (afterSdfNs - afterExtrapNs) * nsToMs
+                    << "total_ms" << afterSdfNs * nsToMs;
+        }
+        qInfo() << "CRT harmonic worker elapsed ms:"
+                << solverTimer.elapsed();
         return lut;
     }));
 }
@@ -656,11 +743,42 @@ void CrtEffect::slotScreenRemoved(LogicalOutput *screen)
     if (effects) {
         effects->makeOpenGLContextCurrent();
     }
+
+    if (m_nativeOutput == screen) {
+        m_nativeOutput = nullptr;
+        m_nativeOutputAspect = 0.0;
+        m_nativeHasSettings = false;
+        m_pendingNativeLut.reset();
+        m_harmonicLut.reset();
+    }
+
     m_states.erase(screen);
 }
 
 void CrtEffect::prePaintScreen(ScreenPrePaintData &data)
 {
+    const QString targetOutput = qEnvironmentVariable(
+        "CRT_EFFECT_OUTPUT", QStringLiteral("DP-2"));
+
+    const bool targetMatches =
+        data.screen &&
+        (targetOutput == QStringLiteral("*") ||
+         data.screen->name() == targetOutput);
+
+    if (targetMatches && m_valid &&
+        qEnvironmentVariableIntValue("CRT_TEST_DIRECT") != 1) {
+
+        if (qEnvironmentVariableIntValue("CRT_TEST_FULL_REPAINT") == 1) {
+            data.mask &= ~PAINT_SCREEN_REGION;
+        }
+
+        // CRT geometry changes the relationship between
+        // source damage and destination damage.
+        if (qEnvironmentVariableIntValue("CRT_TEST_NO_TRANSFORMED") != 1) {
+            data.mask |= PAINT_SCREEN_TRANSFORMED;
+        }
+    }
+
     effects->prePaintScreen(data);
 }
 
@@ -678,6 +796,13 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
         return;
     }
 
+    // Diagnostic: keep the CRT effect loaded, but bypass its
+    // intermediate framebuffer and fullscreen compositing pass.
+    if (qEnvironmentVariableIntValue("CRT_TEST_DIRECT") == 1) {
+        effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
+        return;
+    }
+
     OutputState &st = m_states[screen];
     const QSize nativeSize = viewport.deviceSize();
     const GLenum fmt = renderTarget.texture()->internalFormat();
@@ -685,6 +810,32 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     if (nativeSize.isEmpty()) {
         effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
         return;
+    }
+
+    // CRT_DYNAMIC_OUTPUT_ASPECT_V1
+    if (crtOptionEnabled("CRT_HARMONIC_NATIVE")) {
+        if (m_nativeOutput && m_nativeOutput != screen) {
+            effects->paintScreen(renderTarget, viewport, mask,
+                                 deviceRegion, screen);
+            return;
+        }
+
+        m_nativeOutput = screen;
+
+        const double aspect =
+            double(nativeSize.width()) / nativeSize.height();
+
+        if (std::abs(aspect - m_nativeOutputAspect) > 1e-9) {
+            m_nativeOutputAspect = aspect;
+            m_harmonicLut.reset();
+
+            qInfo() << "CRT native output aspect:"
+                    << screen->name()
+                    << nativeSize
+                    << aspect;
+
+            requestNativeGeometry();
+        }
     }
 
 
@@ -754,7 +905,7 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
 
     // Upload a completed native LUT on the rendering thread.
     // Keep the previous texture unless the replacement succeeds.
-    if (qEnvironmentVariableIntValue("CRT_HARMONIC_NATIVE") == 1 &&
+    if (crtOptionEnabled("CRT_HARMONIC_NATIVE") &&
         m_pendingNativeLut) {
 
         auto &lut = *m_pendingNativeLut;
@@ -804,6 +955,56 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
 
                     qInfo() << "CRT native harmonic LUT uploaded:"
                             << lut.width << "x" << lut.height;
+
+                    // Experimental native LUT export.
+                    // No cursor reader is enabled by this patch.
+                    // The active GPU texture is still managed separately.
+                    const QString exportPath =
+                        qEnvironmentVariable("CRT_HARMONIC_EXPORT_LUT");
+
+                    if (!exportPath.isEmpty()) {
+                        constexpr std::size_t expectedValues =
+                            480u * 270u * 4u;
+
+                        if (!QFileInfo(exportPath).isAbsolute()) {
+                            qWarning() << "CRT LUT export requires absolute path";
+                        } else if (lut.width != 480 ||
+                                   lut.height != 270 ||
+                                   lut.rgba.size() != expectedValues) {
+                            qWarning() << "CRT LUT export: invalid dimensions";
+                        } else {
+                            QSaveFile output(exportPath);
+
+                            if (!output.open(QIODevice::WriteOnly)) {
+                                qWarning() << "CRT LUT export: cannot open"
+                                           << exportPath
+                                           << output.errorString();
+                            } else {
+                                const qint64 byteCount =
+                                    static_cast<qint64>(lut.rgba.size())
+                                    * sizeof(float);
+
+                                const qint64 written = output.write(
+                                    reinterpret_cast<const char *>(
+                                        lut.rgba.data()
+                                    ),
+                                    byteCount
+                                );
+
+                                if (written != byteCount) {
+                                    output.cancelWriting();
+                                    qWarning() << "CRT LUT export: write failed";
+                                } else if (!output.commit()) {
+                                    qWarning() << "CRT LUT export: commit failed";
+                                } else {
+                                    qInfo()
+                                        << "CRT native harmonic LUT exported:"
+                                        << exportPath
+                                        << byteCount << "bytes";
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -832,9 +1033,21 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
 
     RenderTarget fboTarget(st.framebuffer.get(), renderTarget.colorDescription());
     RenderViewport fboViewport(viewport.renderRect(), viewport.scale(), fboTarget, QPoint());
+    // CRT diagnostic: measure CPU time spent rendering the scene.
+    const bool crtDiagTiming =
+        qEnvironmentVariableIntValue("CRT_DIAG_TIMING") == 1;
+
+    QElapsedTimer crtCpuTimer;
+    if (crtDiagTiming) {
+        crtCpuTimer.start();
+    }
+
     GLFramebuffer::pushFramebuffer(st.framebuffer.get());
     effects->paintScreen(fboTarget, fboViewport, mask, deviceRegion, screen);
     GLFramebuffer::popFramebuffer();
+
+    const qint64 crtPaintNs =
+        crtDiagTiming ? crtCpuTimer.nsecsElapsed() : 0;
 
     const Rect dev = viewport.scaledRenderRect();
     const float x0 = dev.left();
@@ -866,20 +1079,22 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     m_shader->setUniform(m_locResolution, QVector2D(nativeSize.width(), nativeSize.height()));
     const bool harmonicEnabled =
         m_harmonicLut &&
-        qEnvironmentVariableIntValue("CRT_HARMONIC_GEOMETRY") == 1;
+        crtOptionEnabled("CRT_HARMONIC_GEOMETRY");
 
     m_shader->setUniform(m_locTexture, 0);
     m_shader->setUniform(m_locHarmonicLut, 1);
     m_shader->setUniform(
         m_locUseHarmonicSdf,
         harmonicEnabled &&
-        qEnvironmentVariableIntValue("CRT_HARMONIC_SDF") == 1
+        crtOptionEnabled("CRT_HARMONIC_SDF")
             ? 1 : 0
     );
     m_shader->setUniform(
         m_locUseHarmonicLut, harmonicEnabled ? 1 : 0
     );
-    m_shader->setUniform(m_locPassthrough, 0);
+    m_shader->setUniform(
+        m_locPassthrough,
+        qEnvironmentVariableIntValue("CRT_TEST_PASSTHROUGH") == 1 ? 1 : 0);
     m_shader->setUniform(m_locBrightness, static_cast<float>(C::brightness()));
     m_shader->setUniform(m_locContrast, static_cast<float>(C::contrast()));
     m_shader->setUniform(m_locGamma, static_cast<float>(C::gamma()));
@@ -893,10 +1108,61 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     m_shader->setUniform(m_locGlow, static_cast<float>(C::glow()));
     m_shader->setUniform(m_locGlowRadius, static_cast<float>(C::glowRadius()));
     m_shader->setUniform(m_locSaturation, static_cast<float>(C::saturation()));
-    m_shader->setUniform(m_locHorizontalPosition, static_cast<float>(C::horizontalPosition()));
-    m_shader->setUniform(m_locVerticalPosition, static_cast<float>(C::verticalPosition()));
-    m_shader->setUniform(m_locHorizontalSize, static_cast<float>(C::horizontalSize()));
-    m_shader->setUniform(m_locVerticalSize, static_cast<float>(C::verticalSize()));
+    const float rotation = qBound(
+        -15.0f,
+        (qEnvironmentVariableIsSet("CRT_ROTATION_DEG")
+            ? qEnvironmentVariable("CRT_ROTATION_DEG").toFloat()
+            : static_cast<float>(C::rotationDegrees())),
+        15.0f
+    );
+
+    const float centerX = qBound(
+        0.0f,
+        (qEnvironmentVariableIsSet("CRT_ROTATION_CENTER_X")
+            ? qEnvironmentVariable("CRT_ROTATION_CENTER_X").toFloat()
+            : static_cast<float>(C::rotationCenterX())),
+        1.0f
+    );
+
+    const float centerY = qBound(
+        0.0f,
+        (qEnvironmentVariableIsSet("CRT_ROTATION_CENTER_Y")
+            ? qEnvironmentVariable("CRT_ROTATION_CENTER_Y").toFloat()
+            : static_cast<float>(C::rotationCenterY())),
+        1.0f
+    );
+
+    m_shader->setUniform(m_locRotationDegrees, rotation);
+    m_shader->setUniform(m_locRotationCenter, QVector2D(centerX, centerY));
+
+    // Insets shrink individual edges of the existing placed image.
+    // Defaults preserve the previous geometry exactly.
+    const float baseSizeX = static_cast<float>(C::horizontalSize());
+    const float baseSizeY = static_cast<float>(C::verticalSize());
+    const float basePosX = static_cast<float>(C::horizontalPosition());
+    const float basePosY = static_cast<float>(C::verticalPosition());
+
+    const bool useInsets = C::imageInsetsEnabled();
+    const float insetL = useInsets
+        ? static_cast<float>(C::insetLeftPercent()) / 100.0f : 0.0f;
+    const float insetR = useInsets
+        ? static_cast<float>(C::insetRightPercent()) / 100.0f : 0.0f;
+    const float insetT = useInsets
+        ? static_cast<float>(C::insetTopPercent()) / 100.0f : 0.0f;
+    const float insetB = useInsets
+        ? static_cast<float>(C::insetBottomPercent()) / 100.0f : 0.0f;
+
+    const float effectiveSizeX = baseSizeX * (1.0f - insetL - insetR);
+    const float effectiveSizeY = baseSizeY * (1.0f - insetT - insetB);
+    const float effectivePosX =
+        basePosX + 0.5f * baseSizeX * (insetL - insetR);
+    const float effectivePosY =
+        basePosY + 0.5f * baseSizeY * (insetT - insetB);
+
+    m_shader->setUniform(m_locHorizontalPosition, effectivePosX);
+    m_shader->setUniform(m_locVerticalPosition, effectivePosY);
+    m_shader->setUniform(m_locHorizontalSize, effectiveSizeX);
+    m_shader->setUniform(m_locVerticalSize, effectiveSizeY);
     m_shader->setUniform(m_locTopCurvature, static_cast<float>(C::topCurvature()));
     m_shader->setUniform(m_locBottomCurvature, static_cast<float>(C::bottomCurvature()));
     m_shader->setUniform(m_locLeftCurvature, static_cast<float>(C::leftCurvature()));
@@ -927,6 +1193,43 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     vbo->draw(GL_TRIANGLES, 0, 6);
     vbo->unbindArrays();
     st.texture->unbind();
+
+    if (crtDiagTiming) {
+        const qint64 crtPostNs =
+            crtCpuTimer.nsecsElapsed() - crtPaintNs;
+
+        static unsigned samples = 0;
+        static qint64 totalPaint = 0;
+        static qint64 totalPost = 0;
+        static qint64 maxPaint = 0;
+        static qint64 maxPost = 0;
+
+        ++samples;
+        totalPaint += crtPaintNs;
+        totalPost += crtPostNs;
+
+        if (crtPaintNs > maxPaint) maxPaint = crtPaintNs;
+        if (crtPostNs > maxPost) maxPost = crtPostNs;
+
+        static unsigned nextReport = 1;
+        if (samples >= nextReport) {
+            qInfo(
+                "CRT_TIMING paint_avg=%.3fms paint_max=%.3fms "
+                "post_avg=%.3fms post_max=%.3fms",
+                double(totalPaint) / samples / 1e6,
+                double(maxPaint) / 1e6,
+                double(totalPost) / samples / 1e6,
+                double(maxPost) / 1e6
+            );
+
+            nextReport = 30;
+            samples = 0;
+            totalPaint = 0;
+            totalPost = 0;
+            maxPaint = 0;
+            maxPost = 0;
+        }
+    }
 
     if (harmonicEnabled) {
         glActiveTexture(GL_TEXTURE1);

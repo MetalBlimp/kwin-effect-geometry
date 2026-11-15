@@ -46,7 +46,10 @@ export CRT_EFFECT_OUTPUT="*"
 export QT_PLUGIN_PATH="$SRC/build/bin:${QT_PLUGIN_PATH:-}"
 export XDG_CONFIG_HOME="$CFG"
 
-dbus-run-session -- bash -c '
+kwriteconfig6 --file "$CFG/kwinrc"     --group Plugins     --key kwin_effect_crtEnabled     "${CRT_TEST_EFFECT_ENABLED:-true}"
+
+
+"$SRC/scripts/dbus-run-isolated.sh" bash -c '
     set -euo pipefail
     SOCKET="$1"
     SRC="$2"
@@ -54,15 +57,19 @@ dbus-run-session -- bash -c '
     READY="$4"
     RELEASE="$5"
 
-    kwin_wayland --socket "$SOCKET" --width 1600 --height 900 \
+    kwin_wayland --socket "$SOCKET" \
+        --width "${CRT_NESTED_WIDTH:-1600}" \
+        --height "${CRT_NESTED_HEIGHT:-900}" \
         --scale 1.0 --no-lockscreen --no-global-shortcuts >"$LOG" 2>&1 &
     kp=$!
 
     export WAYLAND_DISPLAY="$SOCKET"
     export QT_QPA_PLATFORM=wayland
     pp=""
+    kcm_pid=""
 
     cleanup_inner() {
+        [[ -n "$kcm_pid" ]] && kill "$kcm_pid" 2>/dev/null || true
         [[ -n "$pp" ]] && kill "$pp" 2>/dev/null || true
         kill "$kp" 2>/dev/null || true
         [[ -n "$pp" ]] && wait "$pp" 2>/dev/null || true
@@ -91,6 +98,24 @@ dbus-run-session -- bash -c '
     if ! kill -0 "$pp" 2>/dev/null; then
         echo "Test-pattern client exited unexpectedly."
         exit 1
+    fi
+
+    if [[ "${CRT_VISUAL_KCM:-0}" == "1" ]]; then
+        echo "Launching isolated CRT KCM."
+        "$SRC/build/bin/crt_kcm_test_host" "$SRC/build/bin/kwin/effects/configs/kwin_effect_crt_config.so"             >/tmp/crt-kcm-nested.log 2>&1 &
+        kcm_pid=$!
+    fi
+
+
+    if [[ "${CRT_VISUAL_KCM:-0}" == "1" ]]; then
+        sleep 1
+        if ! kill -0 "$kcm_pid" 2>/dev/null; then
+            echo "ERROR: CRT settings host exited."
+            cat /tmp/crt-kcm-nested.log
+            exit 1
+        fi
+        echo "CRT settings host is running."
+
     fi
 
     touch "$READY"
@@ -155,6 +180,16 @@ fi
 echo "=== Capture ==="
 file "$CAPTURE"
 echo "Saved to $CAPTURE"
+
+if [[ "${CRT_VISUAL_KCM:-0}" == "1" || "${CRT_VISUAL_HOLD:-0}" == "1" ]]; then
+    echo "Nested session remains open for interactive testing."
+    read -r -p "Press Enter to close the nested test: " _
+fi
+
+if [[ "${CRT_VISUAL_KCM:-0}" == "1" ]]; then
+    echo "Closing nested KCM before compositor shutdown."
+    kill "$kcm_pid" 2>/dev/null || true
+fi
 
 touch "$RELEASE"
 wait "$session_pid"

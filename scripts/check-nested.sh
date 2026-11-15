@@ -19,7 +19,7 @@ env \
     CRT_EFFECT_OUTPUT="*" \
     QT_PLUGIN_PATH="$SRC/build/bin:${QT_PLUGIN_PATH:-}" \
     XDG_CONFIG_HOME="$CFG" \
-    dbus-run-session -- bash -c '
+    "$SRC/scripts/dbus-run-isolated.sh" bash -c '
         kwin_wayland --width 1600 --height 900 --scale 1.0 --no-lockscreen >"$LOG" 2>&1 &
         kwin_pid=$!
 

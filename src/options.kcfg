@@ -55,6 +55,17 @@
             <default>0.0</default><min>0</min><max>0.4</max>
         </entry>
 
+        <!-- Image rotation around a normalized pivot. -->
+        <entry name="RotationDegrees" type="Double">
+            <default>0.0</default><min>-15.0</min><max>15.0</max>
+        </entry>
+        <entry name="RotationCenterX" type="Double">
+            <default>0.5</default><min>0.0</min><max>1.0</max>
+        </entry>
+        <entry name="RotationCenterY" type="Double">
+            <default>0.5</default><min>0.0</min><max>1.0</max>
+        </entry>
+
         <!-- Image placement, independent of display timings. -->
         <entry name="HorizontalPosition" type="Double">
             <default>0.0</default><min>-0.5</min><max>0.5</max>
@@ -67,6 +78,37 @@
         </entry>
         <entry name="VerticalSize" type="Double">
             <default>1.0</default><min>0.5</min><max>1.5</max>
+        </entry>
+
+        <!-- Skew and trapezoid correction. -->
+        <entry name="HorizontalSkewPercent" type="Double">
+            <default>0.0</default><min>-25.0</min><max>25.0</max>
+        </entry>
+        <entry name="VerticalSkewPercent" type="Double">
+            <default>0.0</default><min>-25.0</min><max>25.0</max>
+        </entry>
+        <entry name="HorizontalTrapezoidPercent" type="Double">
+            <default>0.0</default><min>-25.0</min><max>25.0</max>
+        </entry>
+        <entry name="VerticalTrapezoidPercent" type="Double">
+            <default>0.0</default><min>-25.0</min><max>25.0</max>
+        </entry>
+
+        <!-- Additional per-side shrink, percentages of current image. -->
+        <entry name="ImageInsetsEnabled" type="Bool">
+            <default>false</default>
+        </entry>
+        <entry name="InsetLeftPercent" type="Double">
+            <default>0.0</default><min>0.0</min><max>25.0</max>
+        </entry>
+        <entry name="InsetRightPercent" type="Double">
+            <default>0.0</default><min>0.0</min><max>25.0</max>
+        </entry>
+        <entry name="InsetTopPercent" type="Double">
+            <default>0.0</default><min>0.0</min><max>25.0</max>
+        </entry>
+        <entry name="InsetBottomPercent" type="Double">
+            <default>0.0</default><min>0.0</min><max>25.0</max>
         </entry>
 
         <entry name="LinkEdges" type="Bool">

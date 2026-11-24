@@ -27,6 +27,8 @@
 #include <QMap>
 #include <QLineEdit>
 #include <QScrollArea>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QTabWidget>
 #include <QVBoxLayout>
 
@@ -81,6 +83,69 @@ KCM::KCM(QObject *parent, const KPluginMetaData &args)
 
         return layout;
     };
+
+    // CRT_OUTPUT_SELECTOR_V1
+    auto *displaysForm = makePage(i18n("Displays"));
+
+    auto *outputSelector = new QComboBox;
+    outputSelector->setObjectName(
+        QStringLiteral("kcfg_TargetOutput")
+    );
+
+    // Store connector names, not combo-box indices.
+    outputSelector->setEditable(true);
+    outputSelector->setInsertPolicy(QComboBox::NoInsert);
+    outputSelector->setMinimumContentsLength(16);
+
+    outputSelector->setProperty(
+        "kcfg_property",
+        QByteArrayLiteral("currentText")
+    );
+
+    // Explicitly notify KDE when the selected output changes.
+    outputSelector->setProperty(
+        "kcfg_propertyNotify",
+        QByteArray(SIGNAL(currentTextChanged(QString)))
+    );
+
+    for (QScreen *screen : QGuiApplication::screens()) {
+        const QString name = screen->name();
+        if (!name.isEmpty() &&
+            outputSelector->findText(name) < 0) {
+            outputSelector->addItem(name);
+        }
+    }
+
+    // Preserve saved selections when a display is disconnected.
+    const QString savedOutput =
+        Config::targetOutput();
+
+    if (!savedOutput.isEmpty() &&
+        outputSelector->findText(savedOutput) < 0) {
+        outputSelector->addItem(savedOutput);
+    }
+
+    connect(
+        outputSelector,
+        &QComboBox::currentTextChanged,
+        this,
+        [this](const QString &) {
+            markAsChanged();
+        }
+    );
+
+    displaysForm->addRow(
+        i18n("Apply correction to:"),
+        outputSelector
+    );
+
+    auto *outputHint = new QLabel(
+        i18n("Select one display. The geometry correction "
+             "will only affect that output. The connector "
+             "name can also be entered manually.")
+    );
+    outputHint->setWordWrap(true);
+    displaysForm->addRow(outputHint);
 
     auto *profilesForm = makePage(i18n("Profiles"));
     auto *geometryForm = makePage(i18n("Geometry"));

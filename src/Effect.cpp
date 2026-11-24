@@ -605,7 +605,7 @@ void CrtEffect::slotScreenRemoved(LogicalOutput *screen)
 void CrtEffect::prePaintScreen(ScreenPrePaintData &data)
 {
     const QString targetOutput = qEnvironmentVariable(
-        "CRT_EFFECT_OUTPUT", QStringLiteral("DP-2"));
+        "CRT_EFFECT_OUTPUT", CrtTrinitron::Config::targetOutput());
 
     const bool targetMatches =
         data.screen &&
@@ -632,7 +632,7 @@ void CrtEffect::prePaintScreen(ScreenPrePaintData &data)
 void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewport &viewport,
                             int mask, const Region &deviceRegion, LogicalOutput *screen)
 {
-    const QString targetOutput = qEnvironmentVariable("CRT_EFFECT_OUTPUT", QStringLiteral("DP-2"));
+    const QString targetOutput = qEnvironmentVariable("CRT_EFFECT_OUTPUT", CrtTrinitron::Config::targetOutput());
     if (targetOutput != QStringLiteral("*") && screen->name() != targetOutput) {
         effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
         return;
@@ -662,9 +662,27 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     // CRT_DYNAMIC_OUTPUT_ASPECT_V1
     if (crtOptionEnabled("CRT_HARMONIC_NATIVE")) {
         if (m_nativeOutput && m_nativeOutput != screen) {
-            effects->paintScreen(renderTarget, viewport, mask,
-                                 deviceRegion, screen);
-            return;
+            // A wildcard override retains the original
+            // single-output behavior.
+            if (targetOutput == QStringLiteral("*")) {
+                effects->paintScreen(renderTarget, viewport, mask,
+                                     deviceRegion, screen);
+                return;
+            }
+
+            // The selected display has changed.
+            // The previous LUT belongs to another output.
+            // Reset it so the geometry is regenerated using
+            // the new display's actual dimensions.
+            qInfo() << "CRT switching geometry output:"
+                    << m_nativeOutput->name()
+                    << "->" << screen->name();
+
+            m_nativeOutput = nullptr;
+            m_nativeOutputAspect = 0.0;
+            m_nativeHasSettings = false;
+            m_pendingNativeLut.reset();
+            m_harmonicLut.reset();
         }
 
         m_nativeOutput = screen;

@@ -68,19 +68,6 @@ private:
     int m_locUseHarmonicLut = -1;
     int m_locUseHarmonicSdf = -1;
     int m_locPassthrough = -1;
-    int m_locBrightness = -1;
-    int m_locContrast = -1;
-    int m_locGamma = -1;
-    int m_locMaskType = -1;
-    int m_locMaskStrength = -1;
-    int m_locMaskSize = -1;
-    int m_locColorScheme = -1;
-    int m_locScanlineStrength = -1;
-    int m_locScanlineSize = -1;
-    int m_locScanlineBeam = -1;
-    int m_locGlow = -1;
-    int m_locGlowRadius = -1;
-    int m_locSaturation = -1;
     int m_locRotationDegrees = -1;
     int m_locRotationCenter = -1;
     int m_locHorizontalPosition = -1;
@@ -95,7 +82,6 @@ private:
     int m_locTopRightRadius = -1;
     int m_locBottomLeftRadius = -1;
     int m_locBottomRightRadius = -1;
-    int m_locVignette = -1;
 };
 
 }

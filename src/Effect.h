@@ -27,7 +27,7 @@ public:
 
     void reconfigure(ReconfigureFlags flags) override;
     void prePaintScreen(ScreenPrePaintData &data) override;
-    void paintScreen(const RenderTarget &renderTarget, const RenderViewport &viewport,
+    bool paintScreen(const RenderTarget &renderTarget, const RenderViewport &viewport,
                      int mask, const Region &deviceRegion, LogicalOutput *screen) override;
 
     bool isActive() const override;
@@ -57,7 +57,6 @@ private:
     std::optional<CrtGeometry::LUT> m_pendingNativeLut;
 
     std::unique_ptr<GLTexture> m_harmonicLut;
-    bool m_harmonicLutAttempted = false;
     std::unique_ptr<GLShader> m_shader;
     bool m_valid = false;
 
@@ -66,14 +65,16 @@ private:
     int m_locTexture = -1;
     int m_locHarmonicLut = -1;
     int m_locUseHarmonicLut = -1;
-    int m_locUseHarmonicSdf = -1;
-    int m_locPassthrough = -1;
     int m_locRotationDegrees = -1;
     int m_locRotationCenter = -1;
     int m_locHorizontalPosition = -1;
     int m_locVerticalPosition = -1;
     int m_locHorizontalSize = -1;
     int m_locVerticalSize = -1;
+    int m_locLeftExtent = -1;
+    int m_locRightExtent = -1;
+    int m_locTopExtent = -1;
+    int m_locBottomExtent = -1;
     int m_locTopCurvature = -1;
     int m_locBottomCurvature = -1;
     int m_locLeftCurvature = -1;

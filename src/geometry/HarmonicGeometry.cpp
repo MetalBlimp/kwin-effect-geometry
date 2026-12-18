@@ -1,6 +1,5 @@
 #include "HarmonicGeometry.h"
 #include <cstdio>
-#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -200,84 +199,47 @@ Grid solve(const Settings &settings,
         Y[index(W - 1, j)] = right.y;
     }
 
-    // Experimental SOR solver. The old Jacobi implementation remains
-    // available when CRT_HARMONIC_FAST_SOLVER is not set.
-    const char *fastSolver = std::getenv("CRT_HARMONIC_FAST_SOLVER");
+    constexpr double omega = 1.90;
+    constexpr double tolerance = 1.0e-8;
 
-    if (!fastSolver ||
-        (fastSolver[0] == '1' &&
-         fastSolver[1] == '\0')) {
+    for (int iteration = 0; iteration < iterations; ++iteration) {
+        double maxChange = 0.0;
 
-        constexpr double omega = 1.90;
-        constexpr double tolerance = 1.0e-8;
+        for (int j = 1; j < H - 1; ++j) {
+            for (int i = 1; i < W - 1; ++i) {
+                const int k = index(i, j);
 
-        for (int iteration = 0; iteration < iterations; ++iteration) {
-            double maxChange = 0.0;
+                const double targetX = (
+                    wx * (X[k - 1] + X[k + 1]) +
+                    wy * (X[k - W] + X[k + W])
+                ) / denominator;
 
-            for (int j = 1; j < H - 1; ++j) {
-                for (int i = 1; i < W - 1; ++i) {
-                    const int k = index(i, j);
+                const double targetY = (
+                    wx * (Y[k - 1] + Y[k + 1]) +
+                    wy * (Y[k - W] + Y[k + W])
+                ) / denominator;
 
-                    const double targetX = (
-                        wx * (X[k - 1] + X[k + 1]) +
-                        wy * (X[k - W] + X[k + W])
-                    ) / denominator;
+                const double changeX =
+                    omega * (targetX - X[k]);
+                const double changeY =
+                    omega * (targetY - Y[k]);
 
-                    const double targetY = (
-                        wx * (Y[k - 1] + Y[k + 1]) +
-                        wy * (Y[k - W] + Y[k + W])
-                    ) / denominator;
+                X[k] += changeX;
+                Y[k] += changeY;
 
-                    const double changeX =
-                        omega * (targetX - X[k]);
-                    const double changeY =
-                        omega * (targetY - Y[k]);
-
-                    X[k] += changeX;
-                    Y[k] += changeY;
-
-                    maxChange = std::max(
-                        maxChange,
-                        std::max(
-                            std::abs(changeX),
-                            std::abs(changeY)
-                        )
-                    );
-                }
+                maxChange = std::max(
+                    maxChange,
+                    std::max(
+                        std::abs(changeX),
+                        std::abs(changeY)
+                    )
+                );
             }
-
-            if (iteration >= 50 && maxChange < tolerance)
-                break;
-        }
-    } else {
-        // Jacobi relaxation: both coordinate fields retain
-        // fixed boundaries and use the previous iteration's values.
-        std::vector<double> nextX = X;
-        std::vector<double> nextY = Y;
-
-        for (int iteration = 0; iteration < iterations; ++iteration) {
-            for (int j = 1; j < H - 1; ++j) {
-                for (int i = 1; i < W - 1; ++i) {
-                    int k = index(i, j);
-
-                    nextX[k] = (
-                        wx * (X[k - 1] + X[k + 1]) +
-                        wy * (X[k - W] + X[k + W])
-                    ) / denominator;
-
-                    nextY[k] = (
-                        wx * (Y[k - 1] + Y[k + 1]) +
-                        wy * (Y[k - W] + Y[k + W])
-                    ) / denominator;
-                }
-            }
-
-            X.swap(nextX);
-            Y.swap(nextY);
         }
 
+        if (iteration >= 50 && maxChange < tolerance)
+            break;
     }
-
 
     // CRT_SKEW_TRAPEZOID_V1
     const auto fraction = [](double percent) {

@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Effect.h"
-#include <QSaveFile>
-#include <QFileInfo>
-#include <QElapsedTimer>
 #include "geometry/HarmonicSDF.h"
 #include "Config.h"
 
@@ -16,10 +13,8 @@
 #include "opengl/glvertexbuffer.h"
 
 #include <QtConcurrent>
-#include <QMatrix4x4>
 #include <QVector2D>
 #include <span>
-#include <QFile>
 #include <QDebug>
 #include <epoxy/gl.h>
 
@@ -44,8 +39,6 @@ static const QByteArray s_fragSource = QByteArrayLiteral(R"(
 uniform sampler2D sampler;
 uniform sampler2D harmonicLut;
 uniform int useHarmonicLut;
-uniform int useHarmonicSdf;
-uniform int passthrough;
 uniform vec2  resolution;
 uniform float rotationDegrees;
 uniform vec2 rotationCenter;
@@ -53,6 +46,10 @@ uniform float horizontalPosition;
 uniform float verticalPosition;
 uniform float horizontalSize;
 uniform float verticalSize;
+uniform float leftExtent;
+uniform float rightExtent;
+uniform float topExtent;
+uniform float bottomExtent;
 uniform float topCurvature;
 uniform float bottomCurvature;
 uniform float leftCurvature;
@@ -151,13 +148,23 @@ vec2 remapRoundedCorner(vec2 pos, vec2 center, float radius)
     return center + square * radius;
 }
 
+// CRT_MANUAL_BILINEAR_V1: explicit level-zero interpolation.
+vec4 crtBilinear(sampler2D image, vec2 coord)
+{
+    ivec2 size = textureSize(image, 0);
+    vec2 pixel = coord * vec2(size) - vec2(0.5);
+    ivec2 base = ivec2(floor(pixel));
+    vec2 weight = fract(pixel);
+    ivec2 hi = size - ivec2(1);
+    vec4 a = texelFetch(image, clamp(base, ivec2(0), hi), 0);
+    vec4 b = texelFetch(image, clamp(base + ivec2(1, 0), ivec2(0), hi), 0);
+    vec4 c = texelFetch(image, clamp(base + ivec2(0, 1), ivec2(0), hi), 0);
+    vec4 d = texelFetch(image, clamp(base + ivec2(1, 1), ivec2(0), hi), 0);
+    return mix(mix(a, b, weight.x), mix(c, d, weight.x), weight.y);
+}
+
 void main(void)
 {
-    if (passthrough != 0) {
-        fragColor = texture(sampler, texcoord0);
-        return;
-    }
-
     // Geometry uses screen coordinates: Y=0 at the top.
     // The framebuffer texture uses Y=1 at the top.
     vec2 screenUV = vec2(texcoord0.x, 1.0 - texcoord0.y);
@@ -188,56 +195,37 @@ void main(void)
          vec2(horizontalPosition, verticalPosition)) /
         vec2(horizontalSize, verticalSize) + vec2(0.5);
 
+    // Center-anchored inverse half-image extent mapping.
+    // A value of 1.0 is identity; >1 enlarges that half toward its own edge.
+    // Both centerlines are exactly invariant under this mapping.
+    geometryUV.x = 0.5 + (geometryUV.x - 0.5) /
+        (geometryUV.x < 0.5 ? leftExtent : rightExtent);
+    geometryUV.y = 0.5 + (geometryUV.y - 0.5) /
+        (geometryUV.y < 0.5 ? topExtent : bottomExtent);
+
+
+
     vec2 uv;
     float apertureCoverage;
 
     if (useHarmonicLut != 0) {
-        // The LUT is stored with its first row at the top.
-        // OpenGL interprets the first uploaded row as the bottom.
         // The first uploaded LUT row contains top-origin data,
         // which OpenGL places at texture coordinate Y=0.
         vec2 lookupUV = geometryUV;
 
-        // Fixed experimental radii: TL, TR, BL, BR.
-        float aspect = resolution.x / max(resolution.y, 1.0);
-        vec2 pos = (geometryUV - 0.5) * vec2(aspect, 1.0);
-        vec2 halfSize = vec2(aspect * 0.5, 0.5);
+        vec4 harmonicSample = crtBilinear(harmonicLut, lookupUV);
 
-        float radius =
-            pos.x < 0.0
-                ? (pos.y < 0.0 ? 0.20 : 0.08)
-                : (pos.y < 0.0 ? 0.12 : 0.04);
+        // B contains signed physical-coordinate distance.
+        // Positive distances are inside the curved aperture.
+        float signedDistance = harmonicSample.b;
+        float feather = max(
+            fwidth(signedDistance),
+            1.0 / max(resolution.y, 1.0)
+        );
 
-        // Signed distance to the rounded rectangle.
-        vec2 q = abs(pos) - (halfSize - vec2(radius));
-        float distanceToEdge =
-            length(max(q, vec2(0.0))) +
-            min(max(q.x, q.y), 0.0) - radius;
-
-        vec4 harmonicSample = texture(harmonicLut, lookupUV);
-
-        if (useHarmonicSdf != 0) {
-            // B contains signed physical-coordinate distance.
-            // Positive distances are inside the curved aperture.
-            float signedDistance = harmonicSample.b;
-            float feather = max(
-                fwidth(signedDistance),
-                1.0 / max(resolution.y, 1.0)
-            );
-
-            apertureCoverage = smoothstep(
-                -feather, feather, signedDistance
-            );
-        } else {
-            // Original harmonic rounded-rectangle aperture.
-            float feather = max(
-                fwidth(distanceToEdge), 0.00001
-            );
-
-            apertureCoverage = 1.0 - smoothstep(
-                -feather, feather, distanceToEdge
-            );
-        }
+        apertureCoverage = smoothstep(
+            -feather, feather, signedDistance
+        );
 
         // Position/size can move coordinates outside the LUT.
         if (any(lessThan(geometryUV, vec2(0.0))) ||
@@ -246,7 +234,7 @@ void main(void)
         }
 
         if (apertureCoverage <= 0.0) {
-            fragColor = vec4(vec3(0.44), 1.0);
+            fragColor = vec4(vec3(0.0), 1.0);
             return;
         }
 
@@ -254,10 +242,8 @@ void main(void)
 
         // The LUT returns top-origin source coordinates.
         // The shared framebuffer conversion flips Y later.
-
-        // Diagnostic: highlight out-of-range LUT coordinates.
     } else {
-        // Original power-4 geometry.
+        // Use power-4 geometry until the native LUT is ready.
         uv = geometryUV;
         vec2 p = uv * 2.0 - 1.0;
 
@@ -283,7 +269,7 @@ void main(void)
 
     // Skip fragments completely outside the aperture.
     if (edgeCoverage <= 0.0) {
-        fragColor = vec4(0.44, 0.44, 0.44, 1.0);
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
 
@@ -303,7 +289,7 @@ void main(void)
     apertureCoverage = min(edgeCoverage, cornerAlpha);
 
     if (apertureCoverage <= 0.0) {
-        fragColor = vec4(0.44, 0.44, 0.44, 1.0);
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
 
@@ -358,9 +344,9 @@ void main(void)
     // Convert screen coordinates back to framebuffer texture coordinates.
     uv.y = 1.0 - uv.y;
 
-    vec3 finalColor = texture(sampler, uv).rgb;
+    vec3 finalColor = crtBilinear(sampler, uv).rgb;
     fragColor = vec4(
-        mix(vec3(0.44), finalColor, smoothstep(0.25, 0.75, apertureCoverage)),
+        mix(vec3(0.0), finalColor, smoothstep(0.25, 0.75, apertureCoverage)),
         1.0
     );
 }
@@ -386,14 +372,16 @@ CrtEffect::CrtEffect()
         m_locTexture          = m_shader->uniformLocation("sampler");
         m_locHarmonicLut      = m_shader->uniformLocation("harmonicLut");
         m_locUseHarmonicLut   = m_shader->uniformLocation("useHarmonicLut");
-        m_locUseHarmonicSdf   = m_shader->uniformLocation("useHarmonicSdf");
-        m_locPassthrough     = m_shader->uniformLocation("passthrough");
         m_locRotationDegrees = m_shader->uniformLocation("rotationDegrees");
         m_locRotationCenter = m_shader->uniformLocation("rotationCenter");
         m_locHorizontalPosition = m_shader->uniformLocation("horizontalPosition");
         m_locVerticalPosition = m_shader->uniformLocation("verticalPosition");
         m_locHorizontalSize = m_shader->uniformLocation("horizontalSize");
         m_locVerticalSize = m_shader->uniformLocation("verticalSize");
+        m_locLeftExtent = m_shader->uniformLocation("leftExtent");
+        m_locRightExtent = m_shader->uniformLocation("rightExtent");
+        m_locTopExtent = m_shader->uniformLocation("topExtent");
+        m_locBottomExtent = m_shader->uniformLocation("bottomExtent");
         m_locTopCurvature     = m_shader->uniformLocation("topCurvature");
         m_locBottomCurvature  = m_shader->uniformLocation("bottomCurvature");
         m_locLeftCurvature    = m_shader->uniformLocation("leftCurvature");
@@ -455,33 +443,32 @@ bool CrtEffect::supported()
 
 bool CrtEffect::isActive() const
 {
-    if (qEnvironmentVariableIntValue("CRT_TEST_INACTIVE") == 1)
-        return false;
-
     return m_valid;
 }
 
 
 bool CrtEffect::blocksDirectScanout() const
 {
-    // Diagnostic only: permit scanout when CRT drawing is bypassed.
-    if (qEnvironmentVariableIntValue("CRT_TEST_DIRECT") == 1)
-        return qEnvironmentVariableIntValue("CRT_TEST_ALLOW_SCANOUT") != 1;
-
     return true;
 }
 
 // Native geometry is enabled for normal desktop use.
-static bool crtOptionEnabled(const char *name)
+// CRT_FLOAT_LUT_STORAGE_V1: query actual storage, not GLTexture's cached format.
+static bool crtVerifyFloatLutStorage()
 {
-    return !qEnvironmentVariableIsSet(name) ||
-        qEnvironmentVariableIntValue(name) == 1;
+    GLint format = 0, redBits = 0, greenBits = 0;
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_RED_SIZE, &redBits);
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_GREEN_SIZE, &greenBits);
+    const bool valid = format == GL_RGBA32F && redBits == 32 && greenBits == 32;
+    qInfo("CRT_FLOAT_LUT_STORAGE_V1 format=0x%x red_bits=%d green_bits=%d verified=%d",
+          static_cast<unsigned int>(format), redBits, greenBits, int(valid));
+    return valid;
 }
 
 void CrtEffect::requestNativeGeometry()
 {
-    if (!crtOptionEnabled("CRT_HARMONIC_NATIVE") ||
-        m_nativeOutputAspect <= 0.0)
+    if (m_nativeOutputAspect <= 0.0)
         return;
 
     using C = CrtTrinitron::Config;
@@ -522,9 +509,6 @@ void CrtEffect::startNativeGeometry()
             << "aspect" << values[8];
 
     m_nativeWatcher.setFuture(QtConcurrent::run([values]() {
-        QElapsedTimer solverTimer;
-        solverTimer.start();
-
         CrtGeometry::Settings settings;
 
         settings.topLeft = values[0];
@@ -549,30 +533,12 @@ void CrtEffect::startNativeGeometry()
             return CrtGeometry::LUT{};
         }
 
-        const qint64 afterSolveNs = solverTimer.nsecsElapsed();
         auto lut = CrtGeometry::generateLUT(grid);
-        const qint64 afterLutNs = solverTimer.nsecsElapsed();
 
         if (!CrtGeometry::extrapolateCoordinates(lut))
             return CrtGeometry::LUT{};
-        const qint64 afterExtrapNs = solverTimer.nsecsElapsed();
 
         CrtGeometry::addSignedDistance(grid, lut);
-        const qint64 afterSdfNs = solverTimer.nsecsElapsed();
-
-        if (qEnvironmentVariableIntValue(
-                "CRT_HARMONIC_STAGE_TIMING") == 1) {
-            constexpr double nsToMs = 1.0 / 1000000.0;
-
-            qInfo() << "CRT_STAGE_TIMING"
-                    << "solve_ms" << afterSolveNs * nsToMs
-                    << "lut_ms" << (afterLutNs - afterSolveNs) * nsToMs
-                    << "extrap_ms" << (afterExtrapNs - afterLutNs) * nsToMs
-                    << "sdf_ms" << (afterSdfNs - afterExtrapNs) * nsToMs
-                    << "total_ms" << afterSdfNs * nsToMs;
-        }
-        qInfo() << "CRT harmonic worker elapsed ms:"
-                << solverTimer.elapsed();
         return lut;
     }));
 }
@@ -612,42 +578,25 @@ void CrtEffect::prePaintScreen(ScreenPrePaintData &data)
         (targetOutput == QStringLiteral("*") ||
          data.screen->name() == targetOutput);
 
-    if (targetMatches && m_valid &&
-        qEnvironmentVariableIntValue("CRT_TEST_DIRECT") != 1) {
-
-        if (qEnvironmentVariableIntValue("CRT_TEST_FULL_REPAINT") == 1) {
-            data.mask &= ~PAINT_SCREEN_REGION;
-        }
-
-        // CRT geometry changes the relationship between
-        // source damage and destination damage.
-        if (qEnvironmentVariableIntValue("CRT_TEST_NO_TRANSFORMED") != 1) {
-            data.mask |= PAINT_SCREEN_TRANSFORMED;
-        }
+    if (targetMatches && m_valid) {
+        // Geometry changes the relationship between source damage
+        // and destination damage.
+        data.mask |= PAINT_SCREEN_TRANSFORMED;
     }
 
     effects->prePaintScreen(data);
 }
 
-void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewport &viewport,
+bool CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewport &viewport,
                             int mask, const Region &deviceRegion, LogicalOutput *screen)
 {
     const QString targetOutput = qEnvironmentVariable("CRT_EFFECT_OUTPUT", CrtTrinitron::Config::targetOutput());
     if (targetOutput != QStringLiteral("*") && screen->name() != targetOutput) {
-        effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
-        return;
+        return effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
     }
 
     if (!m_valid || !renderTarget.texture()) {
-        effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
-        return;
-    }
-
-    // Diagnostic: keep the CRT effect loaded, but bypass its
-    // intermediate framebuffer and fullscreen compositing pass.
-    if (qEnvironmentVariableIntValue("CRT_TEST_DIRECT") == 1) {
-        effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
-        return;
+        return effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
     }
 
     OutputState &st = m_states[screen];
@@ -655,19 +604,16 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     const GLenum fmt = renderTarget.texture()->internalFormat();
 
     if (nativeSize.isEmpty()) {
-        effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
-        return;
+        return effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
     }
 
     // CRT_DYNAMIC_OUTPUT_ASPECT_V1
-    if (crtOptionEnabled("CRT_HARMONIC_NATIVE")) {
+    {
         if (m_nativeOutput && m_nativeOutput != screen) {
             // A wildcard override retains the original
             // single-output behavior.
             if (targetOutput == QStringLiteral("*")) {
-                effects->paintScreen(renderTarget, viewport, mask,
-                                     deviceRegion, screen);
-                return;
+                return effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
             }
 
             // The selected display has changed.
@@ -704,74 +650,9 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     }
 
 
-    // Experimental harmonic LUT: upload once, only when explicitly requested.
-    // The existing power-4 shader remains active at this stage.
-    if (!m_harmonicLutAttempted &&
-        qEnvironmentVariableIsSet("CRT_HARMONIC_LUT")) {
-
-        m_harmonicLutAttempted = true;
-        const QString path = qEnvironmentVariable("CRT_HARMONIC_LUT");
-        QFile file(path);
-
-        constexpr int lutWidth = 480;
-        constexpr int lutHeight = 270;
-        constexpr qsizetype expectedBytes =
-            lutWidth * lutHeight * 4 * sizeof(float);
-
-        if (!file.open(QIODevice::ReadOnly)) {
-            qWarning() << "CRT harmonic LUT: cannot open" << path;
-        } else {
-            const QByteArray bytes = file.readAll();
-
-            if (bytes.size() != expectedBytes) {
-                qWarning() << "CRT harmonic LUT: invalid size"
-                           << bytes.size();
-            } else {
-                m_harmonicLut = GLTexture::allocate(
-                    GL_RGBA32F, QSize(lutWidth, lutHeight));
-
-                if (!m_harmonicLut) {
-                    qWarning() << "CRT harmonic LUT: allocation failed";
-                } else {
-                    GLint previousActive = GL_TEXTURE0;
-                    glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActive);
-
-                    glActiveTexture(GL_TEXTURE1);
-                    GLint previousBinding = 0;
-                    glGetIntegerv(GL_TEXTURE_BINDING_2D,
-                                  &previousBinding);
-
-                    m_harmonicLut->bind();
-                    m_harmonicLut->setFilter(GL_LINEAR);
-                    m_harmonicLut->setWrapMode(GL_CLAMP_TO_EDGE);
-
-                    glTexSubImage2D(
-                        GL_TEXTURE_2D, 0,
-                        0, 0, lutWidth, lutHeight,
-                        GL_RGBA, GL_FLOAT, bytes.constData());
-
-                    const GLenum uploadError = glGetError();
-
-                    glBindTexture(GL_TEXTURE_2D, previousBinding);
-                    glActiveTexture(previousActive);
-
-                    if (uploadError != GL_NO_ERROR) {
-                        qWarning() << "CRT harmonic LUT: OpenGL error"
-                                   << Qt::hex << uploadError;
-                        m_harmonicLut.reset();
-                    } else {
-                        qInfo() << "CRT harmonic LUT uploaded:"
-                                << lutWidth << "x" << lutHeight;
-                    }
-                }
-            }
-        }
-    }
-
     // Upload a completed native LUT on the rendering thread.
     // Keep the previous texture unless the replacement succeeds.
-    if (crtOptionEnabled("CRT_HARMONIC_NATIVE") &&
-        m_pendingNativeLut) {
+    if (m_pendingNativeLut) {
 
         auto &lut = *m_pendingNativeLut;
 
@@ -802,12 +683,23 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
                 replacement->setFilter(GL_LINEAR);
                 replacement->setWrapMode(GL_CLAMP_TO_EDGE);
 
-                glTexSubImage2D(
-                    GL_TEXTURE_2D, 0,
-                    0, 0, lut.width, lut.height,
+                // Isolate errors from this upload from earlier KWin rendering.
+                GLenum previousError = GL_NO_ERROR;
+                while ((previousError = glGetError()) != GL_NO_ERROR) {
+                    qWarning() << "Pre-existing OpenGL error before LUT upload:"
+                               << Qt::hex << previousError;
+                }
+
+                // Redefine the image explicitly: GLTexture::allocate may use 8-bit storage.
+                glTexImage2D(
+                    GL_TEXTURE_2D, 0, GL_RGBA32F,
+                    lut.width, lut.height, 0,
                     GL_RGBA, GL_FLOAT, lut.rgba.data());
 
-                const GLenum error = glGetError();
+                const bool storageValid = crtVerifyFloatLutStorage();
+                const GLenum glUploadError = glGetError();
+                const GLenum error = glUploadError != GL_NO_ERROR
+                    ? glUploadError : (storageValid ? GL_NO_ERROR : GL_INVALID_OPERATION);
 
                 glBindTexture(GL_TEXTURE_2D, previousBinding);
                 glActiveTexture(previousActive);
@@ -820,56 +712,6 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
 
                     qInfo() << "CRT native harmonic LUT uploaded:"
                             << lut.width << "x" << lut.height;
-
-                    // Experimental native LUT export.
-                    // No cursor reader is enabled by this patch.
-                    // The active GPU texture is still managed separately.
-                    const QString exportPath =
-                        qEnvironmentVariable("CRT_HARMONIC_EXPORT_LUT");
-
-                    if (!exportPath.isEmpty()) {
-                        constexpr std::size_t expectedValues =
-                            480u * 270u * 4u;
-
-                        if (!QFileInfo(exportPath).isAbsolute()) {
-                            qWarning() << "CRT LUT export requires absolute path";
-                        } else if (lut.width != 480 ||
-                                   lut.height != 270 ||
-                                   lut.rgba.size() != expectedValues) {
-                            qWarning() << "CRT LUT export: invalid dimensions";
-                        } else {
-                            QSaveFile output(exportPath);
-
-                            if (!output.open(QIODevice::WriteOnly)) {
-                                qWarning() << "CRT LUT export: cannot open"
-                                           << exportPath
-                                           << output.errorString();
-                            } else {
-                                const qint64 byteCount =
-                                    static_cast<qint64>(lut.rgba.size())
-                                    * sizeof(float);
-
-                                const qint64 written = output.write(
-                                    reinterpret_cast<const char *>(
-                                        lut.rgba.data()
-                                    ),
-                                    byteCount
-                                );
-
-                                if (written != byteCount) {
-                                    output.cancelWriting();
-                                    qWarning() << "CRT LUT export: write failed";
-                                } else if (!output.commit()) {
-                                    qWarning() << "CRT LUT export: commit failed";
-                                } else {
-                                    qInfo()
-                                        << "CRT native harmonic LUT exported:"
-                                        << exportPath
-                                        << byteCount << "bytes";
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -883,36 +725,26 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
         st.texture = GLTexture::allocate(fmt, nativeSize);
         if (!st.texture) {
             m_states.erase(screen);
-            effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
-            return;
+            return effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
         }
         st.texture->setFilter(GL_LINEAR);
         st.texture->setWrapMode(GL_CLAMP_TO_EDGE);
         st.framebuffer = std::make_unique<GLFramebuffer>(st.texture.get());
         if (!st.framebuffer || !st.framebuffer->valid()) {
             m_states.erase(screen);
-            effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
-            return;
+            return effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
         }
     }
 
     RenderTarget fboTarget(st.framebuffer.get(), renderTarget.colorDescription());
     RenderViewport fboViewport(viewport.renderRect(), viewport.scale(), fboTarget, QPoint());
-    // CRT diagnostic: measure CPU time spent rendering the scene.
-    const bool crtDiagTiming =
-        qEnvironmentVariableIntValue("CRT_DIAG_TIMING") == 1;
-
-    QElapsedTimer crtCpuTimer;
-    if (crtDiagTiming) {
-        crtCpuTimer.start();
-    }
-
     GLFramebuffer::pushFramebuffer(st.framebuffer.get());
-    effects->paintScreen(fboTarget, fboViewport, mask, deviceRegion, screen);
+    const bool crtScenePainted =
+        effects->paintScreen(fboTarget, fboViewport, mask, deviceRegion, screen);
     GLFramebuffer::popFramebuffer();
-
-    const qint64 crtPaintNs =
-        crtDiagTiming ? crtCpuTimer.nsecsElapsed() : 0;
+    if (!crtScenePainted) {
+        return false;
+    }
 
     const Rect dev = viewport.scaledRenderRect();
     const float x0 = dev.left();
@@ -924,8 +756,7 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     vbo->setAttribLayout(std::span(GLVertexBuffer::GLVertex2DLayout), sizeof(GLVertex2D));
     const auto opt = vbo->map<GLVertex2D>(6);
     if (!opt) {
-        effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
-        return;
+        return false;
     }
     const auto vmap = *opt;
     vmap[0] = GLVertex2D{ .position = QVector2D(x0, y0), .texcoord = QVector2D(0.0f, 1.0f) };
@@ -942,47 +773,21 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     using C = CrtTrinitron::Config;
     m_shader->setUniform(m_locMvp, viewport.projectionMatrix());
     m_shader->setUniform(m_locResolution, QVector2D(nativeSize.width(), nativeSize.height()));
-    const bool harmonicEnabled =
-        m_harmonicLut &&
-        crtOptionEnabled("CRT_HARMONIC_GEOMETRY");
+    const bool harmonicEnabled = m_harmonicLut != nullptr;
 
     m_shader->setUniform(m_locTexture, 0);
     m_shader->setUniform(m_locHarmonicLut, 1);
     m_shader->setUniform(
-        m_locUseHarmonicSdf,
-        harmonicEnabled &&
-        crtOptionEnabled("CRT_HARMONIC_SDF")
-            ? 1 : 0
-    );
-    m_shader->setUniform(
         m_locUseHarmonicLut, harmonicEnabled ? 1 : 0
     );
-    m_shader->setUniform(
-        m_locPassthrough,
-        qEnvironmentVariableIntValue("CRT_TEST_PASSTHROUGH") == 1 ? 1 : 0);
     const float rotation = qBound(
-        -15.0f,
-        (qEnvironmentVariableIsSet("CRT_ROTATION_DEG")
-            ? qEnvironmentVariable("CRT_ROTATION_DEG").toFloat()
-            : static_cast<float>(C::rotationDegrees())),
-        15.0f
-    );
+        -15.0f, static_cast<float>(C::rotationDegrees()), 15.0f);
 
     const float centerX = qBound(
-        0.0f,
-        (qEnvironmentVariableIsSet("CRT_ROTATION_CENTER_X")
-            ? qEnvironmentVariable("CRT_ROTATION_CENTER_X").toFloat()
-            : static_cast<float>(C::rotationCenterX())),
-        1.0f
-    );
+        0.0f, static_cast<float>(C::rotationCenterX()), 1.0f);
 
     const float centerY = qBound(
-        0.0f,
-        (qEnvironmentVariableIsSet("CRT_ROTATION_CENTER_Y")
-            ? qEnvironmentVariable("CRT_ROTATION_CENTER_Y").toFloat()
-            : static_cast<float>(C::rotationCenterY())),
-        1.0f
-    );
+        0.0f, static_cast<float>(C::rotationCenterY()), 1.0f);
 
     m_shader->setUniform(m_locRotationDegrees, rotation);
     m_shader->setUniform(m_locRotationCenter, QVector2D(centerX, centerY));
@@ -1015,6 +820,10 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     m_shader->setUniform(m_locVerticalPosition, effectivePosY);
     m_shader->setUniform(m_locHorizontalSize, effectiveSizeX);
     m_shader->setUniform(m_locVerticalSize, effectiveSizeY);
+    m_shader->setUniform(m_locLeftExtent, static_cast<float>(C::leftExtent()));
+    m_shader->setUniform(m_locRightExtent, static_cast<float>(C::rightExtent()));
+    m_shader->setUniform(m_locTopExtent, static_cast<float>(C::topExtent()));
+    m_shader->setUniform(m_locBottomExtent, static_cast<float>(C::bottomExtent()));
     m_shader->setUniform(m_locTopCurvature, static_cast<float>(C::topCurvature()));
     m_shader->setUniform(m_locBottomCurvature, static_cast<float>(C::bottomCurvature()));
     m_shader->setUniform(m_locLeftCurvature, static_cast<float>(C::leftCurvature()));
@@ -1028,71 +837,67 @@ void CrtEffect::paintScreen(const RenderTarget &renderTarget, const RenderViewpo
     if (blendWasEnabled) {
         glDisable(GL_BLEND);
     }
+    // CRT_LINEAR_SAMPLING_V1
+    // The scene and earlier effects share this context. Explicitly select
+    // the sampling state needed for the image and the floating-point LUT.
+    // A bound sampler object otherwise overrides GLTexture's filtering.
     GLint previousActiveTexture = GL_TEXTURE0;
-    GLint previousLutBinding = 0;
+    GLint previousTextureBindings[2] = {0, 0};
+    GLint previousSamplerBindings[2] = {0, 0};
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActiveTexture);
+
+    const bool crtHasSamplerObjects =
+        (epoxy_is_desktop_gl()
+            ? epoxy_gl_version() >= 33
+            : epoxy_gl_version() >= 30)
+        || epoxy_has_gl_extension("GL_ARB_sampler_objects");
+
+    const auto crtBindLinearTexture = [&](GLTexture *texture, GLuint unit) {
+        glActiveTexture(GL_TEXTURE0 + unit);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTextureBindings[unit]);
+        if (crtHasSamplerObjects) {
+            glGetIntegerv(GL_SAMPLER_BINDING, &previousSamplerBindings[unit]);
+        }
+
+        texture->bind();
+        // Keep GLTexture's cached parameters consistent with the GL object.
+        texture->setFilter(GL_LINEAR);
+        texture->setWrapMode(GL_CLAMP_TO_EDGE);
+        texture->bind();
+        if (crtHasSamplerObjects) {
+            glBindSampler(unit, 0);
+        }
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    };
 
     if (harmonicEnabled) {
-        glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActiveTexture);
-        glActiveTexture(GL_TEXTURE1);
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousLutBinding);
-        m_harmonicLut->bind();
+        crtBindLinearTexture(m_harmonicLut.get(), 1);
     }
-
-    glActiveTexture(GL_TEXTURE0);
-    st.texture->bind();
+    crtBindLinearTexture(st.texture.get(), 0);
     vbo->bindArrays();
     vbo->draw(GL_TRIANGLES, 0, 6);
     vbo->unbindArrays();
     st.texture->unbind();
 
-    if (crtDiagTiming) {
-        const qint64 crtPostNs =
-            crtCpuTimer.nsecsElapsed() - crtPaintNs;
-
-        static unsigned samples = 0;
-        static qint64 totalPaint = 0;
-        static qint64 totalPost = 0;
-        static qint64 maxPaint = 0;
-        static qint64 maxPost = 0;
-
-        ++samples;
-        totalPaint += crtPaintNs;
-        totalPost += crtPostNs;
-
-        if (crtPaintNs > maxPaint) maxPaint = crtPaintNs;
-        if (crtPostNs > maxPost) maxPost = crtPostNs;
-
-        static unsigned nextReport = 1;
-        if (samples >= nextReport) {
-            qInfo(
-                "CRT_TIMING paint_avg=%.3fms paint_max=%.3fms "
-                "post_avg=%.3fms post_max=%.3fms",
-                double(totalPaint) / samples / 1e6,
-                double(maxPaint) / 1e6,
-                double(totalPost) / samples / 1e6,
-                double(maxPost) / 1e6
-            );
-
-            nextReport = 30;
-            samples = 0;
-            totalPaint = 0;
-            totalPost = 0;
-            maxPaint = 0;
-            maxPost = 0;
+    // Restore bindings for subsequent KWin rendering, including unit 0.
+    const GLuint crtTextureUnits = harmonicEnabled ? 2 : 1;
+    for (GLuint unit = 0; unit < crtTextureUnits; ++unit) {
+        glActiveTexture(GL_TEXTURE0 + unit);
+        glBindTexture(GL_TEXTURE_2D, previousTextureBindings[unit]);
+        if (crtHasSamplerObjects) {
+            glBindSampler(unit, previousSamplerBindings[unit]);
         }
     }
-
-    if (harmonicEnabled) {
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, previousLutBinding);
-        glActiveTexture(previousActiveTexture);
-    }
+    glActiveTexture(previousActiveTexture);
 
     if (blendWasEnabled) {
         glEnable(GL_BLEND);
     }
     sm->popShader();
-
+    return true;
 }
 
 } // namespace KWin

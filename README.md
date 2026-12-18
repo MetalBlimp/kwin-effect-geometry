@@ -1,91 +1,73 @@
-# CRT - KWin Desktop Effect
+# Geometry - KWin Display Geometry Correction
 
-A fullscreen CRT post-processing effect for KDE Plasma 6 / KWin 6 (Wayland). It
-runs the whole desktop through a shader that emulates a cathode-ray tube: phosphor
-mask, scanlines, glow and curvature. The pipeline is gamma-correct and the masks
-are luminance-preserving, so text stays readable and the image is not darkened.
+A per-display geometry correction effect for KDE Plasma 6 and KWin 6.
+Adjust the shape, position, and size of the composited image independently
+on each display.
+
+This project is a fork of the original kwin-effect-crt project by maxib0n.
+It retains the original attribution while evolving the effect into a
+dedicated geometry correction tool.
 
 ## Features
 
-- Three mask types: aperture grille (Trinitron), shadow mask, slot mask
-- Four phosphor schemes: RGB, green (P1), amber (P3), white (B/W)
-- Gaussian-beam scanlines
-- Glow, curvature with bezel, vignette
-- Brightness, contrast, gamma, saturation
-- Everything is adjustable live from the effect's settings page
+- Per-display targeting
+- Horizontal and vertical position and size adjustment
+- Image rotation and rotation-center adjustment
+- Horizontal and vertical skew and trapezoid correction
+- Independent left, right, top, and bottom extents
+- Independent curvature adjustment on all four edges
+- Independent corner rounding
+- Individual image insets
+- Geometry profiles with save, load, import, and export
 
 ## Requirements
 
-KDE Plasma 6 / KWin 6 on Wayland with OpenGL compositing.
+- KDE Plasma 6 / KWin 6 with OpenGL compositing
+- Qt 6
+- KDE Frameworks 6
+- Extra CMake Modules
+- KWin development files
+- libepoxy development files
+- CMake and a C++20 compiler
 
-Build dependencies (Fedora):
+## Build and install
 
-```bash
-sudo dnf install extra-cmake-modules kwin-devel qt6-qtbase-devel \
-  qt6-qtbase-private-devel qt6-qtdeclarative-devel kf6-kcoreaddons-devel \
-  kf6-kconfig-devel kf6-kconfigwidgets-devel kf6-kcmutils-devel kf6-ki18n-devel \
-  kf6-kwindowsystem-devel libdrm-devel libepoxy-devel mesa-libgbm-devel \
-  vulkan-loader-devel vulkan-headers wayland-protocols-devel
-```
+Clone this repository:
 
-## Install on Fedora (COPR)
+    git clone https://github.com/MetalBlimp/kwin-effect-geometry.git
+    cd kwin-effect-geometry
 
-```bash
-sudo dnf copr enable maxib0n/kwin-effect-crt
-sudo dnf install kwin-effect-crt
-```
+Build and install:
 
-Then log out and back in, and enable it in System Settings > Desktop Effects > CRT.
+    ./build-and-install.sh
 
-## Build and install from source
+The script configures a Release build, compiles the effect and configuration
+module, and installs them under /usr. Administrative privileges are required
+only for installation.
 
-```bash
-./build-and-install.sh
-```
-
-This builds the plugin and installs it to `/usr` (sudo is used only for the install
-step). KWin keeps a loaded plugin in memory, so after installing, log out and back
-in to load the new binary.
+Log out and back in after installation to reload KWin's plugins.
 
 ## Usage
 
-Enable it in System Settings > Desktop Effects > CRT, then open the settings button
-next to it to choose the mask type, phosphor and the rest. Settings are stored under
-`kwinrc [CRT]`.
+1. Open System Settings and navigate to Desktop Effects.
+2. Find and enable Geometry.
+3. Open its configuration module.
+4. Select the target display and adjust its geometry.
 
-To toggle it from a terminal:
+The effect is disabled by default.
 
-```bash
-./toggle.sh
-```
+## Profiles
 
-## Develop and test
+Profiles can be saved and loaded from the configuration module. They can also
+be imported and exported using the .crtprofile.ini file format.
 
-A nested KWin session lets you try the effect in a window without touching your real
-session, using the local build:
+## Development
 
-```bash
-cmake -B build -S . && cmake --build build --parallel
-./scripts/test-nested.sh
-MASK=2 COLOR=2 GLOW=0.25 ./scripts/test-nested.sh
-```
+Configure and build without installing:
 
-Quick parameters are passed via environment variables (`MASK`, `COLOR`, `MS`, `SS`,
-`GLOW`, `CURV`, `VIG`, `SCALE`).
-
-## How it works
-
-A `KWin::Effect` that runs first in the chain. In `paintScreen()` it renders the
-composited scene into a per-output offscreen texture, then draws one fullscreen quad
-sampling that texture through the CRT fragment shader. The shader is embedded in the
-binary. See `src/Effect.cpp`.
-
-## Uninstall
-
-```bash
-./uninstall.sh
-```
+    cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+    cmake --build build --parallel
 
 ## License
 
-GPL-3.0-or-later.
+GPL-3.0-or-later. See the LICENSE file.

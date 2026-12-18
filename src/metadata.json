@@ -7,10 +7,10 @@
             }
         ],
         "Category": "Appearance",
-        "Description": "Fullscreen CRT: aperture-grille / shadow-mask / slot-mask, phosphor color schemes, Gaussian scanlines, glow.",
+        "Description": "Per-display geometry correction for KDE Plasma 6 / KWin.",
         "EnabledByDefault": false,
         "License": "GPL-3.0-or-later",
-        "Name": "CRT",
+        "Name": "Geometry",
         "ServiceTypes": [
             "KWin/Effect"
         ],

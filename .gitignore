@@ -4,3 +4,23 @@
 *.user
 .cache/
 compile_commands.json
+
+# Version-specific build directories
+/build-*/
+
+# Development backups
+*.before-*
+*.backup
+
+# Compiled plugin backups
+*.so.*
+
+# Local-only geometry research and development artifacts
+/assets/harmonic-curved-480x270.rgba32f
+/assets/harmonic-lut-480x270.rgba32f
+/scripts/
+/src/geometry/HarmonicGeometry.reference.cpp
+/src/geometry/test-cursor-forward.py
+/src/geometry/test-harmonic.cpp
+/src/geometry/test-lut.cpp
+/src/geometry/test-sdf.cpp

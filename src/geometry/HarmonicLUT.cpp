@@ -53,19 +53,19 @@ LUT generateLUT(const Grid &grid, int width, int height)
 
         const int x0 = clampX(
             static_cast<int>(
-                std::floor(minX / aspect * (width - 1))
+                std::floor(minX / aspect * width - 0.5)
             ) - 1
         );
         const int x1 = clampX(
             static_cast<int>(
-                std::ceil(maxX / aspect * (width - 1))
+                std::ceil(maxX / aspect * width - 0.5)
             ) + 1
         );
         const int y0 = clampY(
-            static_cast<int>(std::floor(minY * (height - 1))) - 1
+            static_cast<int>(std::floor(minY * height - 0.5)) - 1
         );
         const int y1 = clampY(
-            static_cast<int>(std::ceil(maxY * (height - 1))) + 1
+            static_cast<int>(std::ceil(maxY * height - 0.5)) + 1
         );
 
         auto sourceU = [gw](int index) {
@@ -76,11 +76,14 @@ LUT generateLUT(const Grid &grid, int width, int height)
         };
 
         for (int j = y0; j <= y1; ++j) {
-            const double py = double(j) / (height - 1);
+            // CRT_LUT_TEXEL_CENTERS_V1
+            // The shader and cursor reader sample a normalized GL texture.
+            // Its texel centers are (i + 0.5) / size, not i / (size - 1).
+            const double py = (double(j) + 0.5) / height;
 
             for (int i = x0; i <= x1; ++i) {
                 const double px =
-                    aspect * double(i) / (width - 1);
+                    aspect * (double(i) + 0.5) / width;
 
                 const double wa = (
                     (by - cy) * (px - cx) +

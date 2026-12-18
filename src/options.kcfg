@@ -10,49 +10,10 @@
         <entry name="TargetOutput" type="String">
             <default>DP-2</default>
         </entry>
-        <entry name="Brightness" type="Double">
-            <default>1.0</default><min>0.5</min><max>2.0</max>
-        </entry>
-        <entry name="Contrast" type="Double">
-            <default>1.0</default><min>0.5</min><max>1.8</max>
-        </entry>
-        <entry name="Gamma" type="Double">
-            <default>1.0</default><min>0.6</min><max>1.6</max>
-        </entry>
 
-        <entry name="MaskType" type="UInt">
-            <default>0</default><min>0</min><max>2</max>
-        </entry>
-        <entry name="MaskStrength" type="Double">
-            <default>0.12</default><min>0</min><max>1.0</max>
-        </entry>
-        <entry name="MaskSize" type="UInt">
-            <default>3</default><min>2</min><max>12</max>
-        </entry>
 
-        <entry name="ColorScheme" type="UInt">
-            <default>0</default><min>0</min><max>3</max>
-        </entry>
-        <entry name="Saturation" type="Double">
-            <default>1.0</default><min>0</min><max>2.0</max>
-        </entry>
 
-        <entry name="ScanlineStrength" type="Double">
-            <default>0.12</default><min>0</min><max>1.0</max>
-        </entry>
-        <entry name="ScanlineSize" type="UInt">
-            <default>4</default><min>2</min><max>16</max>
-        </entry>
-        <entry name="ScanlineBeam" type="Double">
-            <default>1.0</default><min>0.3</min><max>3.0</max>
-        </entry>
 
-        <entry name="Glow" type="Double">
-            <default>0.0</default><min>0</min><max>0.6</max>
-        </entry>
-        <entry name="GlowRadius" type="Double">
-            <default>1.5</default><min>0.5</min><max>3.0</max>
-        </entry>
 
         <!-- Legacy setting retained for compatibility. -->
         <entry name="Curvature" type="Double">
@@ -83,6 +44,21 @@
         <entry name="VerticalSize" type="Double">
             <default>1.0</default><min>0.5</min><max>1.5</max>
         </entry>
+
+        <!-- Center-anchored independent half-image extents. -->
+        <entry name="LeftExtent" type="Double">
+            <default>1.0</default><min>0.75</min><max>1.25</max>
+        </entry>
+        <entry name="RightExtent" type="Double">
+            <default>1.0</default><min>0.75</min><max>1.25</max>
+        </entry>
+        <entry name="TopExtent" type="Double">
+            <default>1.0</default><min>0.75</min><max>1.25</max>
+        </entry>
+        <entry name="BottomExtent" type="Double">
+            <default>1.0</default><min>0.75</min><max>1.25</max>
+        </entry>
+
 
         <!-- Skew and trapezoid correction. -->
         <entry name="HorizontalSkewPercent" type="Double">
@@ -145,9 +121,6 @@
         </entry>
         <entry name="BottomRightRadius" type="Double">
             <default>0.0</default><min>0</min><max>0.25</max>
-        </entry>
-        <entry name="Vignette" type="Double">
-            <default>0.0</default><min>0</min><max>1.0</max>
         </entry>
     </group>
 </kcfg>

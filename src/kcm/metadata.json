@@ -1,7 +1,7 @@
 {
     "KPlugin": {
-        "Name": "CRT",
-        "Description": "Configure the CRT desktop effect",
+        "Name": "Geometry",
+        "Description": "Configure per-display geometry correction",
         "Category": "Appearance",
         "License": "GPL-3.0-or-later",
         "ServiceTypes": [

@@ -46,11 +46,13 @@ void addSignedDistance(const Grid &grid, LUT &lut)
         boundary.push_back(vertex(0, j));
 
     for (int j = 0; j < h; ++j) {
-        const double py = double(j) / (h - 1);
+        // CRT_LUT_TEXEL_CENTERS_V1
+        // Use the same texel-center positions as the inverse coordinates.
+        const double py = (double(j) + 0.5) / h;
 
         for (int i = 0; i < w; ++i) {
             const double px =
-                aspect * double(i) / (w - 1);
+                aspect * (double(i) + 0.5) / w;
 
             const std::size_t offset =
                 (std::size_t(j) * w + i) * 4;

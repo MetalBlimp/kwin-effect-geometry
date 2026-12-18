@@ -153,7 +153,7 @@ KCM::KCM(QObject *parent, const KPluginMetaData &args)
     form->addRow(new QLabel(i18n("Image placement")));
     form->addRow(i18n("Rotation (degrees, clockwise):"),
                  dbl(QStringLiteral("kcfg_RotationDegrees"),
-                     -15.0, 15.0, 0.1));
+                     -15.0, 15.0, 0.01));
     form->addRow(i18n("Rotation center X:"),
                  dbl(QStringLiteral("kcfg_RotationCenterX"),
                      0.0, 1.0, 0.01));
@@ -162,13 +162,24 @@ KCM::KCM(QObject *parent, const KPluginMetaData &args)
                      0.0, 1.0, 0.01));
 
     form->addRow(i18n("Horizontal position:"),
-                 dbl(QStringLiteral("kcfg_HorizontalPosition"), -0.5, 0.5, 0.005));
+                 dbl(QStringLiteral("kcfg_HorizontalPosition"), -0.5, 0.5, 0.001));
     form->addRow(i18n("Vertical position:"),
-                 dbl(QStringLiteral("kcfg_VerticalPosition"), -0.5, 0.5, 0.005));
+                 dbl(QStringLiteral("kcfg_VerticalPosition"), -0.5, 0.5, 0.001));
     form->addRow(i18n("Horizontal size:"),
                  dbl(QStringLiteral("kcfg_HorizontalSize"), 0.5, 1.5, 0.005));
     form->addRow(i18n("Vertical size:"),
                  dbl(QStringLiteral("kcfg_VerticalSize"), 0.5, 1.5, 0.005));
+
+    form->addRow(new QLabel(i18n("Independent half-image extents (1.000 = unchanged)")));
+    form->addRow(i18n("Left extent:"),
+                 dbl(QStringLiteral("kcfg_LeftExtent"), 0.75, 1.25, 0.005));
+    form->addRow(i18n("Right extent:"),
+                 dbl(QStringLiteral("kcfg_RightExtent"), 0.75, 1.25, 0.005));
+    form->addRow(i18n("Top extent:"),
+                 dbl(QStringLiteral("kcfg_TopExtent"), 0.75, 1.25, 0.005));
+    form->addRow(i18n("Bottom extent:"),
+                 dbl(QStringLiteral("kcfg_BottomExtent"), 0.75, 1.25, 0.005));
+
 
     form->addRow(hsep());
     form->addRow(
@@ -503,16 +514,16 @@ KCM::KCM(QObject *parent, const KPluginMetaData &args)
 
         const Values values = readProfile(id);
         if (values.isEmpty()) {
-            QMessageBox::warning(widget(), i18n("Export profile"),
+            QMessageBox::warning(widget(), i18n("Export Geometry profile"),
                                  i18n("The selected profile is empty."));
             return;
         }
 
         const QString path = QFileDialog::getSaveFileName(
             widget(),
-            i18n("Export CRT profile"),
-            QDir::homePath() + QStringLiteral("/crt-profile.crtprofile.ini"),
-            i18n("CRT profile (*.crtprofile.ini)"));
+            i18n("Export Geometry profile"),
+            QDir::homePath() + QStringLiteral("/geometry-profile.crtprofile.ini"),
+            i18n("Geometry profile (*.crtprofile.ini)"));
 
         if (path.isEmpty())
             return;
@@ -530,23 +541,23 @@ KCM::KCM(QObject *parent, const KPluginMetaData &args)
         out.sync();
 
         if (out.status() != QSettings::NoError)
-            QMessageBox::warning(widget(), i18n("Export profile"),
+            QMessageBox::warning(widget(), i18n("Export Geometry profile"),
                                  i18n("Unable to export the profile."));
     });
 
     connect(importButton, &QPushButton::clicked, this, [=, this] {
         const QString path = QFileDialog::getOpenFileName(
             widget(),
-            i18n("Import CRT profile"),
+            i18n("Import Geometry profile"),
             QDir::homePath(),
-            i18n("CRT profile (*.crtprofile.ini)"));
+            i18n("Geometry profile (*.crtprofile.ini)"));
 
         if (path.isEmpty())
             return;
 
         const QFileInfo info(path);
         if (!info.isFile() || info.size() > 131072) {
-            QMessageBox::warning(widget(), i18n("Import profile"),
+            QMessageBox::warning(widget(), i18n("Import Geometry profile"),
                                  i18n("Invalid or oversized profile file."));
             return;
         }
@@ -554,8 +565,8 @@ KCM::KCM(QObject *parent, const KPluginMetaData &args)
         QSettings in(path, QSettings::IniFormat);
         if (in.status() != QSettings::NoError ||
             in.value(QStringLiteral("CRTProfileVersion")).toInt() != 1) {
-            QMessageBox::warning(widget(), i18n("Import profile"),
-                                 i18n("Unsupported CRT profile format."));
+            QMessageBox::warning(widget(), i18n("Import Geometry profile"),
+                                 i18n("Unsupported Geometry profile format."));
             return;
         }
 
@@ -567,13 +578,37 @@ KCM::KCM(QObject *parent, const KPluginMetaData &args)
 
         const QStringList savedKeys = in.childKeys();
         const Values expected = snapshot();
-        Values imported;
-        bool valid = savedKeys.size() == expected.size();
+        Values imported = expected;
+        bool valid = true;
+
+        // Reject settings that this version does not recognize.
+        for (const QString &key : savedKeys) {
+            if (!expected.contains(key)) {
+                valid = false;
+                break;
+            }
+        }
 
         for (auto *w : settingsWidgets()) {
             const QString key = w->objectName();
 
+            if (!valid)
+                break;
+
             if (!savedKeys.contains(key)) {
+                // Version-1 profiles created before independent extents
+                // were added default those settings to neutral geometry.
+                const bool optionalExtent =
+                    key == QStringLiteral("kcfg_LeftExtent") ||
+                    key == QStringLiteral("kcfg_RightExtent") ||
+                    key == QStringLiteral("kcfg_TopExtent") ||
+                    key == QStringLiteral("kcfg_BottomExtent");
+
+                if (optionalExtent) {
+                    imported[key] = 1.0;
+                    continue;
+                }
+
                 valid = false;
                 break;
             }
@@ -611,7 +646,7 @@ KCM::KCM(QObject *parent, const KPluginMetaData &args)
 
         if (!valid || imported.size() != expected.size()) {
             QMessageBox::warning(
-                widget(), i18n("Import profile"),
+                widget(), i18n("Import Geometry profile"),
                 i18n("The profile has missing, unknown, or invalid settings."));
             return;
         }
@@ -628,7 +663,7 @@ KCM::KCM(QObject *parent, const KPluginMetaData &args)
     });
 
     connect(saveButton, &QPushButton::clicked, this, [=, this] {
-        QString name = requestName(i18n("New CRT profile"));
+        QString name = requestName(i18n("New Geometry profile"));
         if (name.isEmpty()) return;
 
         QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);

@@ -76,7 +76,7 @@ I directed the project's goals and design decisions, evaluated proposed changes,
 
 I remain responsible for the project's final implementation, behavior, and ongoing maintenance.
 
-## Contributions Welcome
+## Contributions Welcome!
 
 Human contributions, feedback, and collaboration are very welcome! Whether you have ideas for improvements, find a bug, want to suggest a feature, or are interested in contributing code, your input is appreciated.
 

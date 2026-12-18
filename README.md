@@ -68,6 +68,22 @@ Configure and build without installing:
     cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
     cmake --build build --parallel
 
+## AI-Assisted Development
+
+AI tools were used extensively as development aids during this project's development. OpenAI ChatGPT assisted with code exploration, implementation, refactoring, debugging, and documentation.
+
+I directed the project's goals and design decisions, evaluated proposed changes, and iteratively tested and refined the implementation in my own KDE/KWin environment.
+
+I remain responsible for the project's final implementation, behavior, and ongoing maintenance.
+
+## Contributions Welcome
+
+Human contributions, feedback, and collaboration are very welcome! Whether you have ideas for improvements, find a bug, want to suggest a feature, or are interested in contributing code, your input is appreciated.
+
+You do not need to use AI tools to contribute. Contributions from developers and users alike are valued, and all suggestions will receive consideration.
+
+Please feel free to open an issue to discuss an idea or report a problem, or submit a pull request if you'd like to contribute directly.
+
 ## License
 
 GPL-3.0-or-later. See the LICENSE file.
